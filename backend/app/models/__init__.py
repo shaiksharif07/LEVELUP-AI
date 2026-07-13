@@ -8,4 +8,6 @@ from app.models.user import (
     EmailVerificationToken,
     PasswordResetToken,
     AuditLog,
+    Achievement,
+    HunterAchievement,
 )

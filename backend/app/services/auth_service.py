@@ -413,3 +413,26 @@ class AuthService:
             access_token=access_token,
             refresh_token=raw_refresh_token,
         )
+
+    def change_password(
+        self, db: Session, user_id: uuid.UUID, current_password: str, new_password: str
+    ) -> None:
+        """
+        Validates the user's active password and updates it to the new one.
+        """
+        user = self.user_repo.get_by_id(db, user_id)
+        if not user:
+            raise ValidationException("User not found.")
+        if not verify_password(current_password, user.hashed_password):
+            raise ValidationException("Invalid current password.")
+
+        hashed_pw = get_password_hash(new_password)
+        self.user_repo.update_password(db, user, hashed_pw)
+
+        self.security_repo.create_audit_log(
+            db=db,
+            user_id=user_id,
+            event_type="PASSWORD_CHANGED",
+            ip_address=None,
+            details="User password changed via active session.",
+        )

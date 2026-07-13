@@ -107,14 +107,14 @@ def get_client_metadata(request: Request) -> dict:
     # 3. OS detection
     if "windows" in user_agent:
         os = "Windows"
+    elif "iphone" in user_agent or "ipad" in user_agent:
+        os = "iOS"
+    elif "android" in user_agent:
+        os = "Android"
     elif "macintosh" in user_agent or "mac os" in user_agent:
         os = "macOS"
     elif "linux" in user_agent:
         os = "Linux"
-    elif "android" in user_agent:
-        os = "Android"
-    elif "iphone" in user_agent or "ipad" in user_agent:
-        os = "iOS"
     else:
         os = "Unknown OS"
 

@@ -296,3 +296,54 @@ class SecurityRepository:
             "active_sessions_count": active_sessions,
             "verified_hunters_count": verified_hunters,
         }
+
+    def get_active_sessions_by_user(self, db: Session, user_id: uuid.UUID) -> list[UserSession]:
+        stmt = select(UserSession).where(
+            UserSession.user_id == user_id,
+            UserSession.is_revoked == False,
+            UserSession.expires_at > datetime.now(timezone.utc),
+        )
+        return list(db.execute(stmt).scalars().all())
+
+    def revoke_session(self, db: Session, session_id: uuid.UUID) -> None:
+        stmt_session = (
+            update(UserSession)
+            .where(UserSession.id == session_id)
+            .values(is_revoked=True)
+        )
+        db.execute(stmt_session)
+        stmt_tokens = (
+            update(RefreshToken)
+            .where(RefreshToken.session_id == session_id, RefreshToken.revoked_at.is_(None))
+            .values(revoked_at=datetime.now(timezone.utc))
+        )
+        db.execute(stmt_tokens)
+        db.commit()
+
+    def revoke_other_sessions(self, db: Session, user_id: uuid.UUID, active_session_id: uuid.UUID) -> None:
+        stmt_sessions = (
+            update(UserSession)
+            .where(
+                UserSession.user_id == user_id,
+                UserSession.id != active_session_id,
+                UserSession.is_revoked == False
+            )
+            .values(is_revoked=True)
+        )
+        db.execute(stmt_sessions)
+        
+        stmt_tokens = (
+            update(RefreshToken)
+            .where(
+                RefreshToken.session_id.in_(
+                    select(UserSession.id).where(
+                        UserSession.user_id == user_id,
+                        UserSession.id != active_session_id
+                    )
+                ),
+                RefreshToken.revoked_at.is_(None)
+            )
+            .values(revoked_at=datetime.now(timezone.utc))
+        )
+        db.execute(stmt_tokens)
+        db.commit()

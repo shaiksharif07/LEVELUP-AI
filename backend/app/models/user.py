@@ -56,6 +56,9 @@ class User(Base):
     audit_logs: Mapped[list["AuditLog"]] = relationship(
         "AuditLog", back_populates="user", cascade="all, delete-orphan"
     )
+    hunter_achievements: Mapped[list["HunterAchievement"]] = relationship(
+        "HunterAchievement", back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class Profile(Base):
@@ -68,11 +71,24 @@ class Profile(Base):
     xp: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     rank: Mapped[str] = mapped_column(String(5), default="E", nullable=False)
     stat_points: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    
+    # Hunter Attributes
     strength: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
     agility: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
     vitality: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
     intelligence: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
-    sense: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    sense: Mapped[int] = mapped_column(Integer, default=10, nullable=False)  # Perception
+    discipline: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    knowledge: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    charisma: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    
+    # Gamification vitals & currency
+    gold: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    energy: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
+    max_energy: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
+    health: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
+    max_health: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
+
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -219,3 +235,41 @@ class AuditLog(Base):
 
     # Relationships
     user: Mapped["User"] = relationship("User", back_populates="audit_logs")
+
+
+class Achievement(Base):
+    __tablename__ = "achievements"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    description: Mapped[str] = mapped_column(String(255), nullable=False)
+    xp_reward: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    icon: Mapped[str] = mapped_column(String(50), default="star", nullable=False)
+
+    # Relationships
+    hunter_achievements: Mapped[list["HunterAchievement"]] = relationship(
+        "HunterAchievement", back_populates="achievement", cascade="all, delete-orphan"
+    )
+
+
+class HunterAchievement(Base):
+    __tablename__ = "hunter_achievements"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    hunter_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    achievement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("achievements.id", ondelete="CASCADE"), nullable=False
+    )
+    unlocked_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+
+    # Relationships
+    user: Mapped["User"] = relationship("User", back_populates="hunter_achievements")
+    achievement: Mapped["Achievement"] = relationship("Achievement", back_populates="hunter_achievements")

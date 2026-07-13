@@ -8,16 +8,14 @@ class ProfileResponse(BaseModel):
 
     level: int
     xp: int
+    power_score: int
     rank: str
+    guild: str
+    class_type: str
+    title: str
+    status: str
+    streak: int
     stat_points: int
-    strength: int
-    agility: int
-    vitality: int
-    intelligence: int
-    sense: int
-    discipline: int
-    knowledge: int
-    charisma: int
     gold: int
     energy: int
     max_energy: int

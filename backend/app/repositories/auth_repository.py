@@ -6,7 +6,10 @@ from sqlalchemy.orm import Session
 from app.models.user import (
     User,
     UserRole,
+    HunterClass,
+    HunterStatus,
     Profile,
+    HunterAttribute,
     Session as UserSession,
     RefreshToken,
     LoginHistory,
@@ -46,19 +49,50 @@ class UserRepository:
         db.add(db_user)
         db.flush()
 
-        # Initialize default E-Rank profile
+        # Initialize default E-Rank profile (Hunter Card)
         db_profile = Profile(
             user_id=db_user.id,
             level=1,
             xp=0,
-            rank="E",
-            strength=10,
-            agility=10,
-            vitality=10,
-            intelligence=10,
-            sense=10,
+            power_score=830,
+            guild="None",
+            class_type=HunterClass.WARRIOR,
+            title="None",
+            status=HunterStatus.ACTIVE,
+            streak=0,
+            stat_points=0,
+            gold=0,
+            energy=100,
+            max_energy=100,
+            health=100,
+            max_health=100,
+            awakened_date=datetime.now(timezone.utc),
         )
         db.add(db_profile)
+        db.flush()
+
+        # Initialize the 8 core hunter attributes
+        attributes_list = [
+            "strength",
+            "agility",
+            "vitality",
+            "intelligence",
+            "perception",
+            "discipline",
+            "knowledge",
+            "charisma",
+        ]
+        for name in attributes_list:
+            db_attr = HunterAttribute(
+                profile_id=db_user.id,
+                name=name,
+                current_value=10,
+                growth_rate=1.0,
+                last_updated=datetime.now(timezone.utc),
+                source_of_increase="Awakening",
+            )
+            db.add(db_attr)
+
         db.commit()
         db.refresh(db_user)
         return db_user

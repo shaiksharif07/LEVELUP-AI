@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Enum as SQLEnum
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Float, Date, Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -12,6 +12,56 @@ class UserRole(str, Enum):
     PLAYER = "player"
     MODERATOR = "moderator"
     ADMIN = "admin"
+
+
+class ItemType(str, Enum):
+    WEAPON = "weapon"
+    ARMOR = "armor"
+    TITLE = "title"
+    ARTIFACT = "artifact"
+    CONSUMABLE = "consumable"
+    KEY = "key"
+    QUEST_ITEM = "quest_item"
+
+
+class HunterClass(str, Enum):
+    WARRIOR = "Warrior"
+    MAGE = "Mage"
+    ASSASSIN = "Assassin"
+    TANK = "Tank"
+    HEALER = "Healer"
+    RANGER = "Ranger"
+
+
+class HunterStatus(str, Enum):
+    ACTIVE = "Active"
+    INACTIVE = "Inactive"
+    RETIRED = "Retired"
+
+
+class HunterRank(str, Enum):
+    E = "E"
+    D = "D"
+    C = "C"
+    B = "B"
+    A = "A"
+    S = "S"
+    NATIONAL = "National"
+    MONARCH = "Monarch"
+
+
+class AchievementConditionType(str, Enum):
+    LEVEL = "level"
+    ATTRIBUTE_MAX = "attribute_max"
+    POWER_SCORE = "power_score"
+    RANK = "rank"
+
+
+class TimelineEventType(str, Enum):
+    ACTIVITY_COMPLETED = "activity_completed"
+    LEVEL_UP = "level_up"
+    RANK_UP = "rank_up"
+    ACHIEVEMENT_UNLOCKED = "achievement_unlocked"
 
 
 class User(Base):
@@ -29,7 +79,6 @@ class User(Base):
         SQLEnum(UserRole), default=UserRole.PLAYER, nullable=False
     )
     
-    # Brute-force protection attributes
     failed_login_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     
@@ -59,6 +108,21 @@ class User(Base):
     hunter_achievements: Mapped[list["HunterAchievement"]] = relationship(
         "HunterAchievement", back_populates="user", cascade="all, delete-orphan"
     )
+    xp_histories: Mapped[list["XPHistory"]] = relationship(
+        "XPHistory", back_populates="user", cascade="all, delete-orphan"
+    )
+    timeline_entries: Mapped[list["HunterTimeline"]] = relationship(
+        "HunterTimeline", back_populates="user", cascade="all, delete-orphan"
+    )
+    inventory_items: Mapped[list["InventoryItem"]] = relationship(
+        "InventoryItem", back_populates="user", cascade="all, delete-orphan"
+    )
+    daily_progresses: Mapped[list["DailyProgress"]] = relationship(
+        "DailyProgress", back_populates="user", cascade="all, delete-orphan"
+    )
+    notifications: Mapped[list["Notification"]] = relationship(
+        "Notification", back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class Profile(Base):
@@ -67,28 +131,29 @@ class Profile(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )
+    guild: Mapped[str] = mapped_column(String(100), default="None", nullable=False)
     level: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     xp: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    rank: Mapped[str] = mapped_column(String(5), default="E", nullable=False)
+    power_score: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    class_type: Mapped[HunterClass] = mapped_column(
+        SQLEnum(HunterClass), default=HunterClass.WARRIOR, nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(100), default="None", nullable=False)
+    status: Mapped[HunterStatus] = mapped_column(
+        SQLEnum(HunterStatus), default=HunterStatus.ACTIVE, nullable=False
+    )
+    streak: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     stat_points: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     
-    # Hunter Attributes
-    strength: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
-    agility: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
-    vitality: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
-    intelligence: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
-    sense: Mapped[int] = mapped_column(Integer, default=10, nullable=False)  # Perception
-    discipline: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
-    knowledge: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
-    charisma: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
-    
-    # Gamification vitals & currency
     gold: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     energy: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
     max_energy: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
     health: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
     max_health: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
 
+    awakened_date: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -98,6 +163,185 @@ class Profile(Base):
 
     # Relationships
     user: Mapped["User"] = relationship("User", back_populates="profile")
+    attributes: Mapped[list["HunterAttribute"]] = relationship(
+        "HunterAttribute", back_populates="profile", cascade="all, delete-orphan"
+    )
+
+    @property
+    def rank(self) -> str:
+        from app.engines.rank_engine import resolve_rank
+        return resolve_rank(self.power_score).value
+
+
+class HunterAttribute(Base):
+    __tablename__ = "hunter_attributes"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    profile_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("profiles.user_id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(50), nullable=False)  # strength, agility, vitality, intelligence, perception, discipline, knowledge, charisma
+    current_value: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    growth_rate: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    last_updated: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+    source_of_increase: Mapped[str] = mapped_column(String(100), default="Awakening", nullable=False)
+
+    # Relationships
+    profile: Mapped["Profile"] = relationship("Profile", back_populates="attributes")
+
+
+class XPHistory(Base):
+    __tablename__ = "xp_history"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    source: Mapped[str] = mapped_column(String(100), nullable=False)  # Workout, Study, Daily Reset
+    amount: Mapped[int] = mapped_column(Integer, nullable=False)
+    multiplier: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    timestamp: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+
+    # Relationships
+    user: Mapped["User"] = relationship("User", back_populates="xp_histories")
+
+
+class HunterTimeline(Base):
+    __tablename__ = "hunter_timeline"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    event_type: Mapped[TimelineEventType] = mapped_column(
+        SQLEnum(TimelineEventType), nullable=False
+    )
+    source: Mapped[str] = mapped_column(String(100), nullable=False)
+    title: Mapped[str] = mapped_column(String(150), nullable=False)
+    details: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+
+    # Relationships
+    user: Mapped["User"] = relationship("User", back_populates="timeline_entries")
+
+
+class Achievement(Base):
+    __tablename__ = "achievements"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    description: Mapped[str] = mapped_column(String(255), nullable=False)
+    condition_type: Mapped[AchievementConditionType] = mapped_column(
+        SQLEnum(AchievementConditionType), nullable=False
+    )
+    condition_value: Mapped[str] = mapped_column(String(50), nullable=False)
+    xp_reward: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    icon: Mapped[str] = mapped_column(String(50), default="star", nullable=False)
+
+    # Relationships
+    hunter_achievements: Mapped[list["HunterAchievement"]] = relationship(
+        "HunterAchievement", back_populates="achievement", cascade="all, delete-orphan"
+    )
+
+
+class HunterAchievement(Base):
+    __tablename__ = "hunter_achievements"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    hunter_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    achievement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("achievements.id", ondelete="CASCADE"), nullable=False
+    )
+    unlocked_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+
+    # Relationships
+    user: Mapped["User"] = relationship("User", back_populates="hunter_achievements")
+    achievement: Mapped["Achievement"] = relationship("Achievement", back_populates="hunter_achievements")
+
+
+class InventoryItem(Base):
+    __tablename__ = "inventory_items"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    item_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    item_type: Mapped[ItemType] = mapped_column(SQLEnum(ItemType), nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    rarity: Mapped[str] = mapped_column(String(50), default="Common", nullable=False)
+    power_bonus: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_equipped: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    acquired_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+
+    # Relationships
+    user: Mapped["User"] = relationship("User", back_populates="inventory_items")
+
+
+class DailyProgress(Base):
+    __tablename__ = "daily_progress"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    date: Mapped[date] = mapped_column(
+        Date, nullable=False
+    )
+    streak_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_completed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+
+    # Relationships
+    user: Mapped["User"] = relationship("User", back_populates="daily_progresses")
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(100), nullable=False)
+    message: Mapped[str] = mapped_column(String(255), nullable=False)
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+
+    # Relationships
+    user: Mapped["User"] = relationship("User", back_populates="notifications")
 
 
 class Session(Base):
@@ -235,41 +479,3 @@ class AuditLog(Base):
 
     # Relationships
     user: Mapped["User"] = relationship("User", back_populates="audit_logs")
-
-
-class Achievement(Base):
-    __tablename__ = "achievements"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
-    description: Mapped[str] = mapped_column(String(255), nullable=False)
-    xp_reward: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    icon: Mapped[str] = mapped_column(String(50), default="star", nullable=False)
-
-    # Relationships
-    hunter_achievements: Mapped[list["HunterAchievement"]] = relationship(
-        "HunterAchievement", back_populates="achievement", cascade="all, delete-orphan"
-    )
-
-
-class HunterAchievement(Base):
-    __tablename__ = "hunter_achievements"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    hunter_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
-    )
-    achievement_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("achievements.id", ondelete="CASCADE"), nullable=False
-    )
-    unlocked_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
-    )
-
-    # Relationships
-    user: Mapped["User"] = relationship("User", back_populates="hunter_achievements")
-    achievement: Mapped["Achievement"] = relationship("Achievement", back_populates="hunter_achievements")

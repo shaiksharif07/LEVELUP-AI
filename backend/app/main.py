@@ -25,6 +25,11 @@ async def lifespan(app: FastAPI):
     # Initialize structured logs
     setup_logging()
     logging.info("Starting up LEVELUP AI backend application...")
+    
+    # Register event bus subscribers
+    from app.core.events.subscribers import register_all_subscribers
+    register_all_subscribers()
+    
     yield
     logging.info("Shutting down LEVELUP AI backend application...")
 

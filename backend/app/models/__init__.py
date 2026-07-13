@@ -23,3 +23,18 @@ from app.models.user import (
     PasswordResetToken,
     AuditLog,
 )
+from app.models.quest import (
+    QuestFrequency,
+    QuestDomain,
+    QuestClassification,
+    QuestDifficulty,
+    QuestStatus,
+    QuestSource,
+    RewardType,
+    QuestTemplate,
+    Quest,
+    QuestCondition,
+    QuestReward,
+    HunterQuest,
+    QuestHistory,
+)

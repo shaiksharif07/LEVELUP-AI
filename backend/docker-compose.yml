@@ -1,0 +1,59 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:15-alpine
+    container_name: levelup-db
+    restart: always
+    environment:
+      POSTGRES_USER: levelup_user
+      POSTGRES_PASSWORD: levelup_password
+      POSTGRES_DB: levelup_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U levelup_user -d levelup_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: levelup-redis
+    restart: always
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: levelup-backend
+    restart: always
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://levelup_user:levelup_password@db:5432/levelup_db
+      - REDIS_URL=redis://redis:6379/0
+      - JWT_SECRET_KEY=SuperSecretJwtSigningKeyForDevelopmentPurposesOnly9876
+      - ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173,http://localhost:8000
+      - LOG_LEVEL=INFO
+      - DEBUG=true
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:

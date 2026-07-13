@@ -1,0 +1,31 @@
+# Virtual Environment
+backend/venv/
+venv/
+.venv/
+env/
+
+# Python compiled files
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Pytest cache
+.pytest_cache/
+backend/.pytest_cache/
+
+# IDE files
+.vscode/
+.idea/
+
+# Environments
+backend/.env
+.env
+.env.local
+.env.development
+.env.production
+.env.staging
+
+# OS files
+.DS_Store
+Thumbs.db

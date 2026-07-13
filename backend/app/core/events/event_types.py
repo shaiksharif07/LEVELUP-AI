@@ -14,3 +14,5 @@ class EventType(str, Enum):
     ACHIEVEMENT_UNLOCKED = "achievement_unlocked"
     LEVEL_UP = "level_up"
     RANK_UP = "rank_up"
+    QUEST_GENERATED = "quest_generated"
+    QUEST_ASSIGNED = "quest_assigned"

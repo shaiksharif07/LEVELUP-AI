@@ -485,31 +485,7 @@ def reward_quest(
     t0 = time.time()
     try:
         uow = SQLAlchemyUnitOfWork(db)
-        hq = command_service.reward_quest(uow, current_user.id, id)
-
-        # Build reward summary matching QuestCompletionResponse contract
-        xp_gained = 0
-        gold_gained = 0
-        if hq.quest and hq.quest.rewards:
-            for r in hq.quest.rewards:
-                if r.reward_type == "xp":
-                    xp_gained += r.value
-                elif r.reward_type == "gold":
-                    gold_gained += r.value
-
-        rewards_data = {
-            "xp_gained": xp_gained,
-            "gold_gained": gold_gained,
-            "level_up": (
-                hq.user.profile.xp < xp_gained if hq.user and hq.user.profile else False
-            ),  # approximate or custom
-            "new_level": hq.user.profile.level if hq.user and hq.user.profile else 1,
-            "stat_points_gained": (
-                5
-                if hq.user and hq.user.profile and hq.user.profile.xp < xp_gained
-                else 0
-            ),
-        }
+        hq, rewards_data = command_service.reward_quest(uow, current_user.id, id)
 
         data = {
             "quest": QuestDetailResponse.from_orm_entity(hq).model_dump(),

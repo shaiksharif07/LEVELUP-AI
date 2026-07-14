@@ -1,5 +1,5 @@
 import uuid
-from typing import List
+from typing import List, Tuple
 
 from app.core.unit_of_work import AbstractUnitOfWork
 from app.engines.quest_generation_engine import QuestGenerationEngine
@@ -78,12 +78,39 @@ class QuestCommandService:
 
     def reward_quest(
         self, uow: AbstractUnitOfWork, hunter_id: uuid.UUID, hunter_quest_id: uuid.UUID
-    ) -> HunterQuest:
+    ) -> Tuple[HunterQuest, dict]:
         with uow:
             hq = self.hunter_quest_repository.get_by_id(uow.db, hunter_quest_id)
             if not hq or hq.hunter_id != hunter_id:
                 raise ValueError("Quest not found")
-            return self.lifecycle_engine.reward_quest(uow.db, hunter_quest_id)
+            hq = self.lifecycle_engine.reward_quest(uow.db, hunter_quest_id)
+
+            # Build reward summary
+            xp_gained = 0
+            gold_gained = 0
+            if hq.quest and hq.quest.rewards:
+                for r in hq.quest.rewards:
+                    if r.reward_type == "xp":
+                        xp_gained += r.value
+                    elif r.reward_type == "gold":
+                        gold_gained += r.value
+
+            profile = hq.user.profile if hq.user else None
+            level_up = False
+            new_level = 1
+            if profile:
+                new_level = profile.level
+                level_up = profile.xp < xp_gained
+
+            rewards_data = {
+                "xp_gained": xp_gained,
+                "gold_gained": gold_gained,
+                "level_up": level_up,
+                "new_level": new_level,
+                "stat_points_gained": 5 if level_up else 0,
+            }
+
+            return hq, rewards_data
 
     def archive_quest(
         self, uow: AbstractUnitOfWork, hunter_id: uuid.UUID, hunter_quest_id: uuid.UUID

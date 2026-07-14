@@ -506,3 +506,116 @@ def test_hunter_quest_repository_direct_calls(db_session) -> None:
         user.id,
         PaginationParams(page=1, page_size=10, sort="title", order="desc"),
     )
+
+
+def test_quest_api_additional_edge_cases(client, db_session) -> None:
+    headers = _get_auth_headers(client, "edge_hunter")
+    user = (
+        db_session.execute(select(User).where(User.username == "edge_hunter"))
+        .scalars()
+        .first()
+    )
+    for name in [
+        "strength",
+        "agility",
+        "vitality",
+        "intelligence",
+        "perception",
+        "discipline",
+        "knowledge",
+        "charisma",
+    ]:
+        db_session.add(HunterAttribute(profile_id=user.id, name=name, current_value=10))
+    db_session.commit()
+
+    _seed_quest_template(db_session)
+    gen_res = client.post("/api/v1/quests/generate", headers=headers)
+    hq_id = gen_res.json()["data"][0]["id"]
+
+    # 1. Invalid UUID formats should return 422
+    res_uuid = client.get("/api/v1/quests/invalid-uuid-format", headers=headers)
+    assert res_uuid.status_code == 422
+
+    # 2. Invalid pagination parameter formats should return 422
+    res_page = client.get("/api/v1/quests?page=0", headers=headers)
+    assert res_page.status_code == 422
+    res_page_size = client.get("/api/v1/quests?page_size=200", headers=headers)
+    assert res_page_size.status_code == 422
+
+    # 3. Duplicate reward claim & concurrent reward requests
+    # Set quest status to VERIFIED to test reward path
+    client.patch(
+        f"/api/v1/quests/{hq_id}/progress", json={"increment": 1}, headers=headers
+    )
+    client.post(f"/api/v1/quests/{hq_id}/verify", headers=headers)
+
+    # Claim reward 1st time
+    res_rew1 = client.post(f"/api/v1/quests/{hq_id}/reward", headers=headers)
+    assert res_rew1.status_code == 200
+
+    # Claim reward 2nd time (should fail)
+    res_rew2 = client.post(f"/api/v1/quests/{hq_id}/reward", headers=headers)
+    assert res_rew2.status_code == 400
+    assert "reward_error" in res_rew2.json()["error"]["code"].lower()
+
+    # 4. Archived quest cannot restart or transition
+    client.post(f"/api/v1/quests/{hq_id}/archive", headers=headers)
+
+    res_start = client.post(f"/api/v1/quests/{hq_id}/start", headers=headers)
+    assert res_start.status_code == 400
+
+    res_prog = client.patch(
+        f"/api/v1/quests/{hq_id}/progress", json={"increment": 1}, headers=headers
+    )
+    assert res_prog.status_code == 400
+
+    # 5. Expired / Failed quest transitions
+    # Create another template
+    t2 = QuestTemplate(
+        title="Failed Quest Template",
+        description="Verify expired.",
+        frequency=QuestFrequency.DAILY,
+        domain=QuestDomain.FITNESS,
+        classification=QuestClassification.MAIN,
+        difficulty=QuestDifficulty.NORMAL,
+        difficulty_score=30,
+        version=1,
+        is_active=True,
+    )
+    db_session.add(t2)
+    db_session.commit()
+
+    from app.models.quest import Quest
+
+    quest = Quest(
+        template_id=t2.id,
+        title=t2.title,
+        description=t2.description,
+        frequency=t2.frequency,
+        domain=t2.domain,
+        classification=t2.classification,
+        difficulty=t2.difficulty,
+        difficulty_score=t2.difficulty_score,
+        quest_source="admin",
+    )
+    db_session.add(quest)
+    db_session.flush()
+
+    hq2 = HunterQuest(
+        hunter_id=user.id,
+        quest_id=quest.id,
+        status=QuestStatus.FAILED,
+        current_progress=0,
+        target_progress=10,
+        completion_percentage=0.0,
+    )
+    db_session.add(hq2)
+    db_session.commit()
+
+    res_failed_start = client.post(f"/api/v1/quests/{hq2.id}/start", headers=headers)
+    assert res_failed_start.status_code == 400
+
+    res_failed_prog = client.patch(
+        f"/api/v1/quests/{hq2.id}/progress", json={"increment": 1}, headers=headers
+    )
+    assert res_failed_prog.status_code == 400

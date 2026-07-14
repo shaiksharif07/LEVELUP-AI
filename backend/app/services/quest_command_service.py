@@ -1,0 +1,95 @@
+import uuid
+from typing import List
+
+from app.core.unit_of_work import AbstractUnitOfWork
+from app.engines.quest_generation_engine import QuestGenerationEngine
+from app.engines.quest_lifecycle_engine import QuestLifecycleEngine
+from app.engines.reward_engine import RewardEngine
+from app.models.quest import HunterQuest, QuestFrequency
+from app.repositories.hunter_quest_repository import HunterQuestRepository
+from app.repositories.quest_template_repository import QuestTemplateRepository
+
+
+class QuestCommandService:
+    def __init__(
+        self,
+        hunter_quest_repository: HunterQuestRepository,
+        quest_template_repository: QuestTemplateRepository,
+        generation_engine: QuestGenerationEngine,
+        lifecycle_engine: QuestLifecycleEngine,
+        reward_engine: RewardEngine,
+    ):
+        self.hunter_quest_repository = hunter_quest_repository
+        self.quest_template_repository = quest_template_repository
+        self.generation_engine = generation_engine
+        self.lifecycle_engine = lifecycle_engine
+        self.reward_engine = reward_engine
+
+    def generate_quests(
+        self, uow: AbstractUnitOfWork, hunter_id: uuid.UUID
+    ) -> List[HunterQuest]:
+        with uow:
+            quests = self.generation_engine.generate_quests_for_hunter(
+                uow.db, hunter_id, QuestFrequency.DAILY
+            )
+            return quests
+
+    def accept_quest(
+        self, uow: AbstractUnitOfWork, hunter_id: uuid.UUID, hunter_quest_id: uuid.UUID
+    ) -> HunterQuest:
+        with uow:
+            hq = self.hunter_quest_repository.get_by_id(uow.db, hunter_quest_id)
+            if not hq or hq.hunter_id != hunter_id:
+                raise ValueError("Quest not found")
+            return self.lifecycle_engine.accept_quest(uow.db, hunter_quest_id)
+
+    def start_quest(
+        self, uow: AbstractUnitOfWork, hunter_id: uuid.UUID, hunter_quest_id: uuid.UUID
+    ) -> HunterQuest:
+        with uow:
+            hq = self.hunter_quest_repository.get_by_id(uow.db, hunter_quest_id)
+            if not hq or hq.hunter_id != hunter_id:
+                raise ValueError("Quest not found")
+            return self.lifecycle_engine.start_quest(uow.db, hunter_quest_id)
+
+    def update_progress(
+        self,
+        uow: AbstractUnitOfWork,
+        hunter_id: uuid.UUID,
+        hunter_quest_id: uuid.UUID,
+        increment: int,
+    ) -> HunterQuest:
+        with uow:
+            hq = self.hunter_quest_repository.get_by_id(uow.db, hunter_quest_id)
+            if not hq or hq.hunter_id != hunter_id:
+                raise ValueError("Quest not found")
+            return self.lifecycle_engine.update_progress(
+                uow.db, hunter_quest_id, increment
+            )
+
+    def verify_quest(
+        self, uow: AbstractUnitOfWork, hunter_id: uuid.UUID, hunter_quest_id: uuid.UUID
+    ) -> HunterQuest:
+        with uow:
+            hq = self.hunter_quest_repository.get_by_id(uow.db, hunter_quest_id)
+            if not hq or hq.hunter_id != hunter_id:
+                raise ValueError("Quest not found")
+            return self.lifecycle_engine.verify_quest(uow.db, hunter_quest_id)
+
+    def reward_quest(
+        self, uow: AbstractUnitOfWork, hunter_id: uuid.UUID, hunter_quest_id: uuid.UUID
+    ) -> HunterQuest:
+        with uow:
+            hq = self.hunter_quest_repository.get_by_id(uow.db, hunter_quest_id)
+            if not hq or hq.hunter_id != hunter_id:
+                raise ValueError("Quest not found")
+            return self.lifecycle_engine.reward_quest(uow.db, hunter_quest_id)
+
+    def archive_quest(
+        self, uow: AbstractUnitOfWork, hunter_id: uuid.UUID, hunter_quest_id: uuid.UUID
+    ) -> HunterQuest:
+        with uow:
+            hq = self.hunter_quest_repository.get_by_id(uow.db, hunter_quest_id)
+            if not hq or hq.hunter_id != hunter_id:
+                raise ValueError("Quest not found")
+            return self.lifecycle_engine.archive_quest(uow.db, hunter_quest_id)

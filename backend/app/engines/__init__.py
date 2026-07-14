@@ -7,3 +7,12 @@ from app.engines.reward_engine import award_gold, award_item
 from app.engines.achievement_engine import seed_achievements, evaluate_rules
 from app.engines.system_engine import trigger_daily_reset
 from app.engines.quest_generation_engine import QuestGenerationEngine
+from app.engines.quest_lifecycle_engine import (
+    QuestLifecycleEngine,
+    QuestDomainException,
+    InvalidQuestStateTransition,
+    QuestAlreadyRewarded,
+    QuestExpired,
+    QuestVerificationFailed,
+    QuestAlreadyArchived,
+)

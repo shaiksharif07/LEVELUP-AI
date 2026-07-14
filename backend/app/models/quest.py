@@ -1,11 +1,27 @@
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Float, Enum as SQLEnum, JSON
+from typing import TYPE_CHECKING
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+)
+from sqlalchemy import Enum as SQLEnum
+from sqlalchemy import (
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
+
+if TYPE_CHECKING:
+    from app.models.user import User
 
 
 class QuestFrequency(str, Enum):
@@ -67,6 +83,7 @@ class RewardType(str, Enum):
     STAT_POINTS = "stat_points"
     ITEM = "item"
     TITLE = "title"
+    ARTIFACT = "artifact"
 
 
 class QuestTemplate(Base):
@@ -75,20 +92,30 @@ class QuestTemplate(Base):
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
-    title: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
+    title: Mapped[str] = mapped_column(
+        String(100), unique=True, index=True, nullable=False
+    )
     description: Mapped[str] = mapped_column(String(255), nullable=False)
-    
-    frequency: Mapped[QuestFrequency] = mapped_column(SQLEnum(QuestFrequency), nullable=False)
+
+    frequency: Mapped[QuestFrequency] = mapped_column(
+        SQLEnum(QuestFrequency), nullable=False
+    )
     domain: Mapped[QuestDomain] = mapped_column(SQLEnum(QuestDomain), nullable=False)
-    classification: Mapped[QuestClassification] = mapped_column(SQLEnum(QuestClassification), nullable=False)
-    difficulty: Mapped[QuestDifficulty] = mapped_column(SQLEnum(QuestDifficulty), nullable=False)
-    
+    classification: Mapped[QuestClassification] = mapped_column(
+        SQLEnum(QuestClassification), nullable=False
+    )
+    difficulty: Mapped[QuestDifficulty] = mapped_column(
+        SQLEnum(QuestDifficulty), nullable=False
+    )
+
     difficulty_score: Mapped[int] = mapped_column(Integer, default=50, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    
+
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -96,7 +123,9 @@ class QuestTemplate(Base):
         onupdate=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
-    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     deleted_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     # Relationships
@@ -110,25 +139,41 @@ class Quest(Base):
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     template_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("quest_templates.id", ondelete="SET NULL"), nullable=True
+        UUID(as_uuid=True),
+        ForeignKey("quest_templates.id", ondelete="SET NULL"),
+        nullable=True,
     )
-    title: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
+    title: Mapped[str] = mapped_column(
+        String(100), unique=True, index=True, nullable=False
+    )
     description: Mapped[str] = mapped_column(String(255), nullable=False)
-    
-    frequency: Mapped[QuestFrequency] = mapped_column(SQLEnum(QuestFrequency), nullable=False)
+
+    frequency: Mapped[QuestFrequency] = mapped_column(
+        SQLEnum(QuestFrequency), nullable=False
+    )
     domain: Mapped[QuestDomain] = mapped_column(SQLEnum(QuestDomain), nullable=False)
-    classification: Mapped[QuestClassification] = mapped_column(SQLEnum(QuestClassification), nullable=False)
-    difficulty: Mapped[QuestDifficulty] = mapped_column(SQLEnum(QuestDifficulty), nullable=False)
+    classification: Mapped[QuestClassification] = mapped_column(
+        SQLEnum(QuestClassification), nullable=False
+    )
+    difficulty: Mapped[QuestDifficulty] = mapped_column(
+        SQLEnum(QuestDifficulty), nullable=False
+    )
     difficulty_score: Mapped[int] = mapped_column(Integer, default=50, nullable=False)
-    
-    quest_source: Mapped[QuestSource] = mapped_column(SQLEnum(QuestSource), nullable=False)
+
+    quest_source: Mapped[QuestSource] = mapped_column(
+        SQLEnum(QuestSource), nullable=False
+    )
     generated_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
     generated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
     )
-    
+
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -136,11 +181,15 @@ class Quest(Base):
         onupdate=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
-    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     deleted_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     # Relationships
-    template: Mapped[QuestTemplate | None] = relationship("QuestTemplate", back_populates="quests")
+    template: Mapped[QuestTemplate | None] = relationship(
+        "QuestTemplate", back_populates="quests"
+    )
     conditions: Mapped[list["QuestCondition"]] = relationship(
         "QuestCondition", back_populates="quest", cascade="all, delete-orphan"
     )
@@ -164,11 +213,17 @@ class QuestCondition(Base):
     quest_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("quests.id", ondelete="CASCADE"), nullable=False
     )
-    condition_type: Mapped[str] = mapped_column(String(50), nullable=False)  # e.g., "activity_count"
-    metric: Mapped[str] = mapped_column(String(50), nullable=False)  # e.g., "pushups", "study_minutes"
+    condition_type: Mapped[str] = mapped_column(
+        String(50), nullable=False
+    )  # e.g., "activity_count"
+    metric: Mapped[str] = mapped_column(
+        String(50), nullable=False
+    )  # e.g., "pushups", "study_minutes"
     operator: Mapped[str] = mapped_column(String(10), nullable=False)  # e.g., ">="
     target_value: Mapped[int] = mapped_column(Integer, nullable=False)
-    unit: Mapped[str] = mapped_column(String(30), nullable=False)  # e.g., "reps", "minutes"
+    unit: Mapped[str] = mapped_column(
+        String(30), nullable=False
+    )  # e.g., "reps", "minutes"
     metadata_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     # Relationships
@@ -204,16 +259,27 @@ class HunterQuest(Base):
     quest_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("quests.id", ondelete="CASCADE"), nullable=False
     )
-    status: Mapped[QuestStatus] = mapped_column(SQLEnum(QuestStatus), default=QuestStatus.ACCEPTED, nullable=False)
-    
+    status: Mapped[QuestStatus] = mapped_column(
+        SQLEnum(QuestStatus), default=QuestStatus.ACCEPTED, nullable=False
+    )
+
     current_progress: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     target_progress: Mapped[int] = mapped_column(Integer, nullable=False)
-    completion_percentage: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
-    
-    accepted_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    completion_percentage: Mapped[float] = mapped_column(
+        Float, default=0.0, nullable=False
     )
-    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    accepted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     last_updated: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -240,14 +306,16 @@ class QuestHistory(Base):
         UUID(as_uuid=True), ForeignKey("quests.id", ondelete="CASCADE"), nullable=False
     )
     status: Mapped[QuestStatus] = mapped_column(SQLEnum(QuestStatus), nullable=False)
-    
+
     xp_earned: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     gold_earned: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     completion_time_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     reward_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    
+
     completed_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
     )
 
     # Relationships

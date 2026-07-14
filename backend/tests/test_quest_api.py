@@ -552,11 +552,12 @@ def test_quest_api_additional_edge_cases(client, db_session) -> None:
     # Claim reward 1st time
     res_rew1 = client.post(f"/api/v1/quests/{hq_id}/reward", headers=headers)
     assert res_rew1.status_code == 200
+    assert res_rew1.json()["data"]["quest"]["status"] == "rewarded"
 
-    # Claim reward 2nd time (should fail)
+    # Claim reward 2nd time (idempotent, returns 200 successfully)
     res_rew2 = client.post(f"/api/v1/quests/{hq_id}/reward", headers=headers)
-    assert res_rew2.status_code == 400
-    assert "reward_error" in res_rew2.json()["error"]["code"].lower()
+    assert res_rew2.status_code == 200
+    assert res_rew2.json()["data"]["quest"]["status"] == "rewarded"
 
     # 4. Archived quest cannot restart or transition
     client.post(f"/api/v1/quests/{hq_id}/archive", headers=headers)

@@ -32,3 +32,4 @@ class EventType(str, Enum):
     ITEM_GRANTED = "item_granted"
     TITLE_GRANTED = "title_granted"
     ARTIFACT_GRANTED = "artifact_granted"
+    DAILY_RESET_COMPLETED = "daily_reset_completed"

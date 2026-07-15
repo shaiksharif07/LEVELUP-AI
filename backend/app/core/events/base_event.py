@@ -1,3 +1,4 @@
+import datetime
 import uuid
 from typing import Any, Dict
 
@@ -281,4 +282,35 @@ class ArtifactGrantedEvent(RewardEvent):
             reward_batch_id=reward_batch_id,
             quest_id=quest_id,
             data={"artifact_name": artifact_name},
+        )
+
+
+SYSTEM_USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000000")
+
+
+class DailyResetCompletedEvent(DomainEvent):
+    """
+    Typed event containing metadata for completed daily resets.
+    """
+
+    def __init__(
+        self,
+        reset_date: str | datetime.date,
+        users_processed: int,
+        quests_generated: int,
+        quests_expired: int,
+        duration_ms: float,
+    ):
+        import datetime
+        super().__init__(
+            event_type=EventType.DAILY_RESET_COMPLETED,
+            user_id=SYSTEM_USER_ID,
+            source="DailyResetService",
+            data={
+                "reset_date": str(reset_date),
+                "users_processed": users_processed,
+                "quests_generated": quests_generated,
+                "quests_expired": quests_expired,
+                "duration_ms": duration_ms,
+            },
         )

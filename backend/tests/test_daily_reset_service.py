@@ -93,6 +93,7 @@ def test_daily_reset_service_instantiation():
         timeline_service=timeline,
         notification_service=notification,
         hunter_quest_repository=repo,
+        streak_engine=MagicMock(),
     )
 
     assert service.uow is uow
@@ -115,6 +116,7 @@ def test_daily_reset_service_pipeline_execution(db_session):
         timeline_service=MagicMock(),
         notification_service=MagicMock(),
         hunter_quest_repository=repo,
+        streak_engine=MagicMock(),
     )
 
     reset_date = date(2026, 7, 15)
@@ -156,6 +158,7 @@ def test_daily_reset_completed_event_structure(db_session):
         timeline_service=MagicMock(),
         notification_service=MagicMock(),
         hunter_quest_repository=repo,
+        streak_engine=MagicMock(),
     )
 
     reset_date = date(2026, 7, 15)
@@ -193,6 +196,7 @@ def test_daily_reset_service_rollback_on_failure(db_session):
         timeline_service=MagicMock(),
         notification_service=MagicMock(),
         hunter_quest_repository=repo,
+        streak_engine=MagicMock(),
     )
 
     reset_date = date(2026, 7, 15)
@@ -260,6 +264,7 @@ def test_daily_reset_quest_expiration_and_archiving(db_session):
         timeline_service=MagicMock(),
         notification_service=MagicMock(),
         hunter_quest_repository=repo,
+        streak_engine=MagicMock(),
     )
 
     # 1. Setup User and Quest entities

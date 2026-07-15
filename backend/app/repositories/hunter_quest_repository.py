@@ -1,6 +1,6 @@
 import uuid
 from abc import ABC, abstractmethod
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional, Tuple
 
 from sqlalchemy import func, or_, select
@@ -58,6 +58,12 @@ class HunterQuestRepository(ABC):
     @abstractmethod
     def find_expired_active_quests(
         self, uow: AbstractUnitOfWork, expiration_threshold: datetime
+    ) -> List[HunterQuest]:  # pragma: no cover
+        pass
+
+    @abstractmethod
+    def find_daily_quests_by_date(
+        self, uow: AbstractUnitOfWork, target_date: date
     ) -> List[HunterQuest]:  # pragma: no cover
         pass
 
@@ -306,3 +312,21 @@ class SQLAlchemyHunterQuestRepository(HunterQuestRepository):
             HunterQuest.last_updated <= archive_threshold,
         )
         return list(uow.db.execute(stmt).scalars().all())
+
+    def find_daily_quests_by_date(
+        self, uow: AbstractUnitOfWork, target_date: date
+    ) -> List[HunterQuest]:
+        from datetime import datetime, timezone
+        db = uow.db
+        start_dt = datetime.combine(target_date, datetime.min.time(), tzinfo=timezone.utc)
+        end_dt = datetime.combine(target_date, datetime.max.time(), tzinfo=timezone.utc)
+        stmt = (
+            select(HunterQuest)
+            .join(Quest)
+            .where(
+                Quest.frequency == QuestFrequency.DAILY,
+                HunterQuest.accepted_at >= start_dt,
+                HunterQuest.accepted_at <= end_dt,
+            )
+        )
+        return list(db.execute(stmt).scalars().all())

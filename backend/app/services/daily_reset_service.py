@@ -9,6 +9,7 @@ from app.core.events.base_event import DailyResetCompletedEvent, DomainEvent
 from app.core.unit_of_work import AbstractUnitOfWork
 from app.engines.quest_generation_engine import QuestGenerationEngine
 from app.engines.quest_lifecycle_engine import QuestLifecycleEngine
+from app.engines.streak_engine import StreakEngine
 from app.repositories.hunter_quest_repository import HunterQuestRepository
 from app.services.notification_service import NotificationService
 from app.services.timeline_service import TimelineService
@@ -60,6 +61,7 @@ class DailyResetService:
         timeline_service: TimelineService,
         notification_service: NotificationService,
         hunter_quest_repository: HunterQuestRepository,
+        streak_engine: StreakEngine,
     ):
         self.uow = uow
         self.quest_generation_engine = quest_generation_engine
@@ -67,6 +69,7 @@ class DailyResetService:
         self.timeline_service = timeline_service
         self.notification_service = notification_service
         self.hunter_quest_repository = hunter_quest_repository
+        self.streak_engine = streak_engine
         self._events_to_publish: List[DomainEvent] = []
         self._warnings: List[str] = []
 
@@ -205,7 +208,22 @@ class DailyResetService:
     def _update_login_streaks(
         self, ctx: DailyResetContext, stats: DailyResetStatistics
     ) -> None:
-        pass
+        daily_quests = self.hunter_quest_repository.find_daily_quests_by_date(
+            self.uow, ctx.reset_date
+        )
+        batch_res = self.streak_engine.process_daily_streaks(
+            self.uow, ctx.reset_date, ctx.started_at, daily_quests
+        )
+
+        stats.users_processed = batch_res.processed_count
+        stats.streaks_updated = (
+            batch_res.streaks_incremented + batch_res.streaks_broken
+        )
+
+        # Propagate correlation ID
+        for event in batch_res.events:
+            event.data["correlation_id"] = str(ctx.correlation_id)
+            self._events_to_publish.append(event)
 
     def _reset_daily_counters(
         self, ctx: DailyResetContext, stats: DailyResetStatistics

@@ -16,6 +16,8 @@ pythonVersion = "3.13"
 pythonPlatform = "Linux"
 typeCheckingMode = "basic"
 useLibraryCodeForTypes = true
+venvPath = "."
+venv = "venv"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

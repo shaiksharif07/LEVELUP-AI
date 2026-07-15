@@ -1,0 +1,14 @@
+from pydantic_settings import BaseSettings
+
+
+class SchedulerSettings(BaseSettings):
+    timezone: str = "UTC"
+    daily_reset_cron: str = "0 0 * * *"
+    weekly_reset_cron: str = "0 0 * * 0"
+    monthly_reset_cron: str = "0 0 1 * *"
+    max_workers: int = 5
+    coalesce_jobs: bool = True
+    misfire_grace_seconds: int = 60
+
+    class Config:
+        env_prefix = "SCHEDULER_"

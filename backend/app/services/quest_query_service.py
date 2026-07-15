@@ -3,6 +3,7 @@ from typing import List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
+from app.core.unit_of_work import SQLAlchemyUnitOfWork
 from app.models.quest import HunterQuest
 from app.repositories.hunter_quest_repository import HunterQuestRepository
 from app.schemas.quest import PaginationParams, QuestFilter
@@ -19,8 +20,9 @@ class QuestQueryService:
         filters: QuestFilter,
         pagination: PaginationParams,
     ) -> Tuple[List[HunterQuest], int]:
+        uow = SQLAlchemyUnitOfWork(db)
         return self.hunter_quest_repository.list_active(
-            db, hunter_id, filters, pagination
+            uow, hunter_id, filters, pagination
         )
 
     def get_quest_by_id(
@@ -29,7 +31,8 @@ class QuestQueryService:
         hunter_id: uuid.UUID,
         hunter_quest_id: uuid.UUID,
     ) -> Optional[HunterQuest]:
-        hq = self.hunter_quest_repository.get_by_id(db, hunter_quest_id)
+        uow = SQLAlchemyUnitOfWork(db)
+        hq = self.hunter_quest_repository.get_by_id(uow, hunter_quest_id)
         if hq and hq.hunter_id == hunter_id:
             return hq
         return None
@@ -40,11 +43,13 @@ class QuestQueryService:
         hunter_id: uuid.UUID,
         pagination: PaginationParams,
     ) -> Tuple[List[HunterQuest], int]:
-        return self.hunter_quest_repository.get_history(db, hunter_id, pagination)
+        uow = SQLAlchemyUnitOfWork(db)
+        return self.hunter_quest_repository.get_history(uow, hunter_id, pagination)
 
     def get_quest_dashboard(
         self,
         db: Session,
         hunter_id: uuid.UUID,
     ) -> dict:
-        return self.hunter_quest_repository.get_stats(db, hunter_id)
+        uow = SQLAlchemyUnitOfWork(db)
+        return self.hunter_quest_repository.get_stats(uow, hunter_id)

@@ -1,6 +1,7 @@
 import uuid
 from typing import List, Tuple
 
+from app.core.events.event_bus import event_bus
 from app.core.unit_of_work import AbstractUnitOfWork
 from app.engines.quest_generation_engine import QuestGenerationEngine
 from app.engines.quest_lifecycle_engine import QuestLifecycleEngine
@@ -38,19 +39,27 @@ class QuestCommandService:
         self, uow: AbstractUnitOfWork, hunter_id: uuid.UUID, hunter_quest_id: uuid.UUID
     ) -> HunterQuest:
         with uow:
-            hq = self.hunter_quest_repository.get_by_id(uow.db, hunter_quest_id)
+            hq = self.hunter_quest_repository.get_by_id(uow, hunter_quest_id)
             if not hq or hq.hunter_id != hunter_id:
                 raise ValueError("Quest not found")
-            return self.lifecycle_engine.accept_quest(uow.db, hunter_quest_id)
+            hq, events = self.lifecycle_engine.accept_quest(uow, hunter_quest_id)
+        # Outside transaction boundary: Publish events post-commit
+        for event in events:
+            event_bus.publish(uow.db, event)
+        return hq
 
     def start_quest(
         self, uow: AbstractUnitOfWork, hunter_id: uuid.UUID, hunter_quest_id: uuid.UUID
     ) -> HunterQuest:
         with uow:
-            hq = self.hunter_quest_repository.get_by_id(uow.db, hunter_quest_id)
+            hq = self.hunter_quest_repository.get_by_id(uow, hunter_quest_id)
             if not hq or hq.hunter_id != hunter_id:
                 raise ValueError("Quest not found")
-            return self.lifecycle_engine.start_quest(uow.db, hunter_quest_id)
+            hq, events = self.lifecycle_engine.start_quest(uow, hunter_quest_id)
+        # Outside transaction boundary: Publish events post-commit
+        for event in events:
+            event_bus.publish(uow.db, event)
+        return hq
 
     def update_progress(
         self,
@@ -60,30 +69,38 @@ class QuestCommandService:
         increment: int,
     ) -> HunterQuest:
         with uow:
-            hq = self.hunter_quest_repository.get_by_id(uow.db, hunter_quest_id)
+            hq = self.hunter_quest_repository.get_by_id(uow, hunter_quest_id)
             if not hq or hq.hunter_id != hunter_id:
                 raise ValueError("Quest not found")
-            return self.lifecycle_engine.update_progress(
-                uow.db, hunter_quest_id, increment
+            hq, events = self.lifecycle_engine.update_progress(
+                uow, hunter_quest_id, increment
             )
+        # Outside transaction boundary: Publish events post-commit
+        for event in events:
+            event_bus.publish(uow.db, event)
+        return hq
 
     def verify_quest(
         self, uow: AbstractUnitOfWork, hunter_id: uuid.UUID, hunter_quest_id: uuid.UUID
     ) -> HunterQuest:
         with uow:
-            hq = self.hunter_quest_repository.get_by_id(uow.db, hunter_quest_id)
+            hq = self.hunter_quest_repository.get_by_id(uow, hunter_quest_id)
             if not hq or hq.hunter_id != hunter_id:
                 raise ValueError("Quest not found")
-            return self.lifecycle_engine.verify_quest(uow.db, hunter_quest_id)
+            hq, events = self.lifecycle_engine.verify_quest(uow, hunter_quest_id)
+        # Outside transaction boundary: Publish events post-commit
+        for event in events:
+            event_bus.publish(uow.db, event)
+        return hq
 
     def reward_quest(
         self, uow: AbstractUnitOfWork, hunter_id: uuid.UUID, hunter_quest_id: uuid.UUID
     ) -> Tuple[HunterQuest, dict]:
         with uow:
-            hq = self.hunter_quest_repository.get_by_id(uow.db, hunter_quest_id)
+            hq = self.hunter_quest_repository.get_by_id(uow, hunter_quest_id)
             if not hq or hq.hunter_id != hunter_id:
                 raise ValueError("Quest not found")
-            hq = self.lifecycle_engine.reward_quest(uow.db, hunter_quest_id)
+            hq, events = self.lifecycle_engine.reward_quest(uow, hunter_quest_id)
 
             # Build reward summary
             xp_gained = 0
@@ -110,13 +127,21 @@ class QuestCommandService:
                 "stat_points_gained": 5 if level_up else 0,
             }
 
-            return hq, rewards_data
+        # Outside transaction boundary: Publish events post-commit
+        for event in events:
+            event_bus.publish(uow.db, event)
+
+        return hq, rewards_data
 
     def archive_quest(
         self, uow: AbstractUnitOfWork, hunter_id: uuid.UUID, hunter_quest_id: uuid.UUID
     ) -> HunterQuest:
         with uow:
-            hq = self.hunter_quest_repository.get_by_id(uow.db, hunter_quest_id)
+            hq = self.hunter_quest_repository.get_by_id(uow, hunter_quest_id)
             if not hq or hq.hunter_id != hunter_id:
                 raise ValueError("Quest not found")
-            return self.lifecycle_engine.archive_quest(uow.db, hunter_quest_id)
+            hq, events = self.lifecycle_engine.archive_quest(uow, hunter_quest_id)
+        # Outside transaction boundary: Publish events post-commit
+        for event in events:
+            event_bus.publish(uow.db, event)
+        return hq

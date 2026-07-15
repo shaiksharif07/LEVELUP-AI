@@ -3,9 +3,7 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Tuple
-
-from sqlalchemy.orm import Session
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.events import (
     QuestAcceptedEvent,
@@ -16,8 +14,9 @@ from app.core.events import (
     QuestRewardedEvent,
     QuestStartedEvent,
     QuestVerifiedEvent,
-    event_bus,
 )
+from app.core.events.base_event import DomainEvent
+from app.core.unit_of_work import AbstractUnitOfWork
 from app.models.quest import HunterQuest, QuestStatus, RewardType
 
 logger = logging.getLogger(__name__)
@@ -71,6 +70,16 @@ class VerificationResult:
     success: bool
     message: str
     evidence: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class LifecycleBatchResult:
+    processed_count: int
+    skipped_count: int
+    failed_count: int
+    events: List[DomainEvent] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+    failed_ids: List[uuid.UUID] = field(default_factory=list)
 
 
 # =====================================================================
@@ -145,24 +154,24 @@ class RuleBasedQuestVerifier(QuestVerifier):
 class HunterQuestLifecycleRepository(ABC):
     @abstractmethod
     def get_hunter_quest(
-        self, db: Session, hunter_quest_id: uuid.UUID
+        self, uow: AbstractUnitOfWork, hunter_quest_id: uuid.UUID
     ) -> Optional[HunterQuest]:
         pass
 
     @abstractmethod
-    def save(self, db: Session, hunter_quest: HunterQuest) -> HunterQuest:
+    def save(self, uow: AbstractUnitOfWork, hunter_quest: HunterQuest) -> HunterQuest:
         pass
 
 
 class SQLAlchemyHunterQuestLifecycleRepository(HunterQuestLifecycleRepository):
     def get_hunter_quest(
-        self, db: Session, hunter_quest_id: uuid.UUID
+        self, uow: AbstractUnitOfWork, hunter_quest_id: uuid.UUID
     ) -> Optional[HunterQuest]:
-        return db.get(HunterQuest, hunter_quest_id)
+        return uow.db.get(HunterQuest, hunter_quest_id)
 
-    def save(self, db: Session, hunter_quest: HunterQuest) -> HunterQuest:
-        db.add(hunter_quest)
-        db.flush()
+    def save(self, uow: AbstractUnitOfWork, hunter_quest: HunterQuest) -> HunterQuest:
+        uow.db.add(hunter_quest)
+        uow.db.flush()
         return hunter_quest
 
 
@@ -186,48 +195,51 @@ class QuestLifecycleEngine:
         self.verifier = verifier
         self.progress_strategy = progress_strategy
 
-    def accept_quest(self, db: Session, hunter_quest_id: uuid.UUID) -> HunterQuest:
+    def accept_quest(
+        self, uow: AbstractUnitOfWork, hunter_quest_id: uuid.UUID
+    ) -> Tuple[HunterQuest, List[DomainEvent]]:
         """
         Transition: AVAILABLE -> ACCEPTED
         """
-        hq = self._get_and_validate(db, hunter_quest_id)
+        hq = self._get_and_validate(uow, hunter_quest_id)
         if hq.status != QuestStatus.AVAILABLE:
             raise InvalidQuestStateTransition(hq.status, QuestStatus.ACCEPTED)
 
         hq.status = QuestStatus.ACCEPTED
         hq.last_updated = datetime.now(timezone.utc)
-        self.repository.save(db, hq)
+        self.repository.save(uow, hq)
 
-        # Publish Event
+        # Build Event
         event = QuestAcceptedEvent(user_id=hq.hunter_id, quest_id=hq.quest_id)
-        event_bus.publish(db, event)
-        return hq
+        return hq, [event]
 
-    def start_quest(self, db: Session, hunter_quest_id: uuid.UUID) -> HunterQuest:
+    def start_quest(
+        self, uow: AbstractUnitOfWork, hunter_quest_id: uuid.UUID
+    ) -> Tuple[HunterQuest, List[DomainEvent]]:
         """
         Transition: ACCEPTED -> IN_PROGRESS
         """
-        hq = self._get_and_validate(db, hunter_quest_id)
+        hq = self._get_and_validate(uow, hunter_quest_id)
         if hq.status != QuestStatus.ACCEPTED:
             raise InvalidQuestStateTransition(hq.status, QuestStatus.IN_PROGRESS)
 
         hq.status = QuestStatus.IN_PROGRESS
         hq.last_updated = datetime.now(timezone.utc)
-        self.repository.save(db, hq)
+        self.repository.save(uow, hq)
 
-        # Publish Event
+        # Build Event
         event = QuestStartedEvent(user_id=hq.hunter_id, quest_id=hq.quest_id)
-        event_bus.publish(db, event)
-        return hq
+        return hq, [event]
 
     def update_progress(
-        self, db: Session, hunter_quest_id: uuid.UUID, increment: int
-    ) -> HunterQuest:
+        self, uow: AbstractUnitOfWork, hunter_quest_id: uuid.UUID, increment: int
+    ) -> Tuple[HunterQuest, List[DomainEvent]]:
         """
         Calculates new progress indices.
         If completion target is reached, automatically submits quest (transitions to COMPLETED).
         """
-        hq = self._get_and_validate(db, hunter_quest_id)
+        hq = self._get_and_validate(uow, hunter_quest_id)
+        events: List[DomainEvent] = []
 
         # Check active states
         if hq.status not in [QuestStatus.ACCEPTED, QuestStatus.IN_PROGRESS]:
@@ -236,6 +248,7 @@ class QuestLifecycleEngine:
         # If ACCEPTED, start the quest automatically on progress update
         if hq.status == QuestStatus.ACCEPTED:
             hq.status = QuestStatus.IN_PROGRESS
+            events.append(QuestStartedEvent(user_id=hq.hunter_id, quest_id=hq.quest_id))
 
         # Calculate progress
         new_curr, new_pct = self.progress_strategy.calculate_progress(
@@ -248,17 +261,20 @@ class QuestLifecycleEngine:
         # If completed, transition to COMPLETED
         if hq.completion_percentage >= 100.0:
             hq.status = QuestStatus.COMPLETED
-            event = QuestCompletedEvent(user_id=hq.hunter_id, quest_id=hq.quest_id)
-            event_bus.publish(db, event)
+            events.append(
+                QuestCompletedEvent(user_id=hq.hunter_id, quest_id=hq.quest_id)
+            )
 
-        self.repository.save(db, hq)
-        return hq
+        self.repository.save(uow, hq)
+        return hq, events
 
-    def verify_quest(self, db: Session, hunter_quest_id: uuid.UUID) -> HunterQuest:
+    def verify_quest(
+        self, uow: AbstractUnitOfWork, hunter_quest_id: uuid.UUID
+    ) -> Tuple[HunterQuest, List[DomainEvent]]:
         """
         Transition: COMPLETED -> VERIFIED
         """
-        hq = self._get_and_validate(db, hunter_quest_id)
+        hq = self._get_and_validate(uow, hunter_quest_id)
         if hq.status != QuestStatus.COMPLETED:
             raise InvalidQuestStateTransition(hq.status, QuestStatus.VERIFIED)
 
@@ -268,27 +284,29 @@ class QuestLifecycleEngine:
 
         hq.status = QuestStatus.VERIFIED
         hq.last_updated = datetime.now(timezone.utc)
-        self.repository.save(db, hq)
+        self.repository.save(uow, hq)
 
-        # Publish Event
+        # Build Event
         event = QuestVerifiedEvent(
             user_id=hq.hunter_id,
             quest_id=hq.quest_id,
             data={"evidence": res.evidence, "message": res.message},
         )
-        event_bus.publish(db, event)
-        return hq
+        return hq, [event]
 
-    def reward_quest(self, db: Session, hunter_quest_id: uuid.UUID) -> HunterQuest:
+    def reward_quest(
+        self, uow: AbstractUnitOfWork, hunter_quest_id: uuid.UUID
+    ) -> Tuple[HunterQuest, List[DomainEvent]]:
         """
         Transition: VERIFIED -> REWARDED
         Idempotency check: returns early if already rewarded/archived.
         """
-        hq = self._get_and_validate(db, hunter_quest_id)
+        hq = self._get_and_validate(uow, hunter_quest_id)
+        events: List[DomainEvent] = []
 
         # Idempotent Lock check
         if hq.status in [QuestStatus.REWARDED, QuestStatus.ARCHIVED]:
-            return hq
+            return hq, events
 
         if hq.status != QuestStatus.VERIFIED:
             raise InvalidQuestStateTransition(hq.status, QuestStatus.REWARDED)
@@ -327,7 +345,7 @@ class QuestLifecycleEngine:
 
         reward_engine = RewardEngine()
         reward_engine.grant_rewards(
-            db=db,
+            db=uow.db,
             user_id=hq.hunter_id,
             commands=commands,
             source=RewardSource.QUEST,
@@ -338,8 +356,7 @@ class QuestLifecycleEngine:
         hq.status = QuestStatus.REWARDED
         hq.completed_at = datetime.now(timezone.utc)
         hq.last_updated = datetime.now(timezone.utc)
-        self.repository.save(db, hq)
-        db.commit()
+        self.repository.save(uow, hq)
 
         # Dispatch reward events for subscribers
         event = QuestRewardedEvent(
@@ -351,36 +368,37 @@ class QuestLifecycleEngine:
                 "rewards_snapshot": rewards_data,
             },
         )
-        event_bus.publish(db, event)
-        return hq
+        events.append(event)
+        return hq, events
 
-    def archive_quest(self, db: Session, hunter_quest_id: uuid.UUID) -> HunterQuest:
+    def archive_quest(
+        self, uow: AbstractUnitOfWork, hunter_quest_id: uuid.UUID
+    ) -> Tuple[HunterQuest, List[DomainEvent]]:
         """
         Transition: REWARDED/FAILED -> ARCHIVED
         """
-        hq = self._get_and_validate(db, hunter_quest_id)
+        hq = self._get_and_validate(uow, hunter_quest_id)
         if hq.status in [QuestStatus.ARCHIVED]:
-            return hq
+            return hq, []
 
         if hq.status not in [QuestStatus.REWARDED, QuestStatus.FAILED]:
             raise InvalidQuestStateTransition(hq.status, QuestStatus.ARCHIVED)
 
         hq.status = QuestStatus.ARCHIVED
         hq.last_updated = datetime.now(timezone.utc)
-        self.repository.save(db, hq)
+        self.repository.save(uow, hq)
 
-        # Publish Event
+        # Build Event
         event = QuestArchivedEvent(user_id=hq.hunter_id, quest_id=hq.quest_id)
-        event_bus.publish(db, event)
-        return hq
+        return hq, [event]
 
     def fail_quest(
-        self, db: Session, hunter_quest_id: uuid.UUID, reason: str
-    ) -> HunterQuest:
+        self, uow: AbstractUnitOfWork, hunter_quest_id: uuid.UUID, reason: str
+    ) -> Tuple[HunterQuest, List[DomainEvent]]:
         """
         Transition: Active -> FAILED
         """
-        hq = self._get_and_validate(db, hunter_quest_id)
+        hq = self._get_and_validate(uow, hunter_quest_id)
 
         # Can only fail uncompleted, unrewarded quests
         active_states = [
@@ -395,20 +413,22 @@ class QuestLifecycleEngine:
 
         hq.status = QuestStatus.FAILED
         hq.last_updated = datetime.now(timezone.utc)
-        self.repository.save(db, hq)
+        self.repository.save(uow, hq)
 
-        # Publish Event
+        # Build Event
         event = QuestFailedEvent(
             user_id=hq.hunter_id, quest_id=hq.quest_id, reason=reason
         )
-        event_bus.publish(db, event)
-        return hq
+        return hq, [event]
 
-    def expire_quest(self, db: Session, hunter_quest_id: uuid.UUID) -> HunterQuest:
+    def expire_quest(
+        self, uow: AbstractUnitOfWork, hunter_quest_id: uuid.UUID
+    ) -> Tuple[HunterQuest, List[DomainEvent]]:
         """
         Evaluates deadlines and triggers failure transitions if past expiration bounds.
         """
-        hq = self._get_and_validate(db, hunter_quest_id)
+        hq = self._get_and_validate(uow, hunter_quest_id)
+        events: List[DomainEvent] = []
 
         # Check active states
         active_states = [
@@ -419,7 +439,7 @@ class QuestLifecycleEngine:
             QuestStatus.VERIFIED,
         ]
         if hq.status not in active_states:
-            return hq
+            return hq, events
 
         if hq.expires_at:
             expires_at = hq.expires_at
@@ -428,15 +448,85 @@ class QuestLifecycleEngine:
             if datetime.now(timezone.utc) > expires_at:
                 hq.status = QuestStatus.FAILED
                 hq.last_updated = datetime.now(timezone.utc)
-                self.repository.save(db, hq)
+                self.repository.save(uow, hq)
 
             # Emit expired
             event = QuestExpiredEvent(user_id=hq.hunter_id, quest_id=hq.quest_id)
-            event_bus.publish(db, event)
-        return hq
+            events.append(event)
+        return hq, events
 
-    def _get_and_validate(self, db: Session, hunter_quest_id: uuid.UUID) -> HunterQuest:
-        hq = self.repository.get_hunter_quest(db, hunter_quest_id)
+    # =====================================================================
+    # BATCH OPERATIONS
+    # =====================================================================
+
+    def fail_quests(
+        self, uow: AbstractUnitOfWork, quests: List[HunterQuest], reason: str
+    ) -> LifecycleBatchResult:
+        processed = 0
+        skipped = 0
+        failed = 0
+        events: List[DomainEvent] = []
+        warnings: List[str] = []
+        failed_ids: List[uuid.UUID] = []
+
+        for hq in quests:
+            try:
+                # Use fail_quest transition
+                _, transition_events = self.fail_quest(uow, hq.id, reason)
+                events.extend(transition_events)
+                processed += 1
+            except Exception as e:
+                warnings.append(
+                    f"Failed to transition quest {hq.id} to FAILED: {str(e)}"
+                )
+                failed += 1
+                failed_ids.append(hq.id)
+
+        return LifecycleBatchResult(
+            processed_count=processed,
+            skipped_count=skipped,
+            failed_count=failed,
+            events=events,
+            warnings=warnings,
+            failed_ids=failed_ids,
+        )
+
+    def archive_quests(
+        self, uow: AbstractUnitOfWork, quests: List[HunterQuest]
+    ) -> LifecycleBatchResult:
+        processed = 0
+        skipped = 0
+        failed = 0
+        events: List[DomainEvent] = []
+        warnings: List[str] = []
+        failed_ids: List[uuid.UUID] = []
+
+        for hq in quests:
+            try:
+                # Use archive_quest transition
+                _, transition_events = self.archive_quest(uow, hq.id)
+                events.extend(transition_events)
+                processed += 1
+            except Exception as e:
+                warnings.append(
+                    f"Failed to transition quest {hq.id} to ARCHIVED: {str(e)}"
+                )
+                failed += 1
+                failed_ids.append(hq.id)
+
+        return LifecycleBatchResult(
+            processed_count=processed,
+            skipped_count=skipped,
+            failed_count=failed,
+            events=events,
+            warnings=warnings,
+            failed_ids=failed_ids,
+        )
+
+    def _get_and_validate(
+        self, uow: AbstractUnitOfWork, hunter_quest_id: uuid.UUID
+    ) -> HunterQuest:
+        hq = self.repository.get_hunter_quest(uow, hunter_quest_id)
         if not hq:
             raise ValueError(f"Hunter quest with ID '{hunter_quest_id}' not found.")
         return hq

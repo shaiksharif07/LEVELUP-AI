@@ -9,6 +9,7 @@ class SchedulerSettings(BaseSettings):
     max_workers: int = 5
     coalesce_jobs: bool = True
     misfire_grace_seconds: int = 60
+    archive_after_days: int = 30
 
     class Config:
         env_prefix = "SCHEDULER_"

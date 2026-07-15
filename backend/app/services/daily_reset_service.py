@@ -3,12 +3,13 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Tuple
 
 from app.core.events.base_event import DailyResetCompletedEvent, DomainEvent
 from app.core.unit_of_work import AbstractUnitOfWork
 from app.engines.quest_generation_engine import QuestGenerationEngine
 from app.engines.quest_lifecycle_engine import QuestLifecycleEngine
+from app.repositories.hunter_quest_repository import HunterQuestRepository
 from app.services.notification_service import NotificationService
 from app.services.timeline_service import TimelineService
 
@@ -20,6 +21,7 @@ class DailyResetContext:
     reset_date: datetime.date
     scheduler_id: str = "default"
     dry_run: bool = False
+    archive_after_days: int = 30
     started_at: datetime.datetime = field(
         default_factory=lambda: datetime.datetime.now(datetime.UTC)
     )
@@ -31,6 +33,7 @@ class DailyResetStatistics:
     users_processed: int = 0
     quests_generated: int = 0
     quests_expired: int = 0
+    quests_archived: int = 0
     streaks_updated: int = 0
     notifications_created: int = 0
 
@@ -56,27 +59,35 @@ class DailyResetService:
         quest_lifecycle_engine: QuestLifecycleEngine,
         timeline_service: TimelineService,
         notification_service: NotificationService,
+        hunter_quest_repository: HunterQuestRepository,
     ):
         self.uow = uow
         self.quest_generation_engine = quest_generation_engine
         self.quest_lifecycle_engine = quest_lifecycle_engine
         self.timeline_service = timeline_service
         self.notification_service = notification_service
+        self.hunter_quest_repository = hunter_quest_repository
+        self._events_to_publish: List[DomainEvent] = []
+        self._warnings: List[str] = []
 
     def run(
         self,
         reset_date: datetime.date,
         scheduler_id: str = "default",
         dry_run: bool = False,
+        archive_after_days: int = 30,
     ) -> DailyResetResult:
         start_time = time.perf_counter()
         ctx = DailyResetContext(
-            reset_date=reset_date, scheduler_id=scheduler_id, dry_run=dry_run
+            reset_date=reset_date,
+            scheduler_id=scheduler_id,
+            dry_run=dry_run,
+            archive_after_days=archive_after_days,
         )
         stats = DailyResetStatistics()
         stage_timings: Dict[str, float] = {}
-        warnings: List[str] = []
-        events_to_publish: List[DomainEvent] = []
+        self._events_to_publish = []
+        self._warnings = []
 
         logger.info(
             "Daily reset starting for date: %s",
@@ -89,7 +100,7 @@ class DailyResetService:
             },
         )
 
-        pipeline: List[tuple[str, PipelineStep]] = [
+        pipeline: List[Tuple[str, PipelineStep]] = [
             ("expire_quests", self._expire_active_quests),
             ("archive_failed", self._archive_failed_quests),
             ("generate_quests", self._generate_daily_quests),
@@ -118,7 +129,8 @@ class DailyResetService:
                 quests_expired=stats.quests_expired,
                 duration_ms=duration_ms,
             )
-            events_to_publish.append(completion_event)
+            completion_event.data["correlation_id"] = str(ctx.correlation_id)
+            self._events_to_publish.append(completion_event)
 
             logger.info(
                 "Daily reset completed in %.2f ms.",
@@ -134,8 +146,8 @@ class DailyResetService:
                 statistics=stats,
                 duration_ms=duration_ms,
                 stage_timings=stage_timings,
-                events=events_to_publish,
-                warnings=warnings,
+                events=self._events_to_publish,
+                warnings=self._warnings,
             )
         except Exception:
             logger.exception(
@@ -151,12 +163,39 @@ class DailyResetService:
     def _expire_active_quests(
         self, ctx: DailyResetContext, stats: DailyResetStatistics
     ) -> None:
-        pass
+        expired_quests = self.hunter_quest_repository.find_expired_active_quests(
+            self.uow, ctx.started_at
+        )
+        batch_res = self.quest_lifecycle_engine.fail_quests(
+            self.uow, expired_quests, reason="Quest expired during daily reset."
+        )
+
+        stats.quests_expired = batch_res.processed_count
+        self._warnings.extend(batch_res.warnings)
+
+        # Propagate correlation ID
+        for event in batch_res.events:
+            event.data["correlation_id"] = str(ctx.correlation_id)
+            self._events_to_publish.append(event)
 
     def _archive_failed_quests(
         self, ctx: DailyResetContext, stats: DailyResetStatistics
     ) -> None:
-        pass
+        archive_threshold = ctx.started_at - datetime.timedelta(
+            days=ctx.archive_after_days
+        )
+        candidates = self.hunter_quest_repository.find_archive_candidates(
+            self.uow, archive_threshold
+        )
+        batch_res = self.quest_lifecycle_engine.archive_quests(self.uow, candidates)
+
+        stats.quests_archived = batch_res.processed_count
+        self._warnings.extend(batch_res.warnings)
+
+        # Propagate correlation ID
+        for event in batch_res.events:
+            event.data["correlation_id"] = str(ctx.correlation_id)
+            self._events_to_publish.append(event)
 
     def _generate_daily_quests(
         self, ctx: DailyResetContext, stats: DailyResetStatistics

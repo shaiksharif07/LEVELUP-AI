@@ -473,23 +473,25 @@ def test_hunter_quest_repository_direct_calls(db_session) -> None:
         completion_percentage=0.0,
     )
 
+    from app.core.unit_of_work import SQLAlchemyUnitOfWork
+    uow = SQLAlchemyUnitOfWork(db_session)
     repo = SQLAlchemyHunterQuestRepository()
-    repo.save(db_session, hq)
+    repo.save(uow, hq)
     db_session.commit()
 
-    assert repo.get_by_quest_id(db_session, quest.id) is not None
+    assert repo.get_by_quest_id(uow, quest.id) is not None
 
     query_service = QuestQueryService(repo)
     assert query_service.get_quest_by_id(db_session, uuid.uuid4(), hq.id) is None
 
     t_repo = SQLAlchemyQuestTemplateRepository()
-    assert t_repo.get_by_id(db_session, quest.id) is not None
+    assert t_repo.get_by_id(uow, quest.id) is not None
 
     # Cover history filtering/sorting variations
     from app.schemas.quest import PaginationParams, QuestFilter
 
     active_quests, active_count = repo.list_active(
-        db_session,
+        uow,
         user.id,
         QuestFilter(frequency=QuestFrequency.DAILY),
         PaginationParams(page=1, page_size=10, sort="status", order="asc"),
@@ -497,12 +499,12 @@ def test_hunter_quest_repository_direct_calls(db_session) -> None:
     assert active_count == 1
 
     history_quests, history_count = repo.get_history(
-        db_session,
+        uow,
         user.id,
         PaginationParams(page=1, page_size=10, sort="status", order="asc"),
     )
     history_quests2, history_count2 = repo.get_history(
-        db_session,
+        uow,
         user.id,
         PaginationParams(page=1, page_size=10, sort="title", order="desc"),
     )

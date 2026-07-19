@@ -301,7 +301,6 @@ class DailyResetCompletedEvent(DomainEvent):
         quests_expired: int,
         duration_ms: float,
     ):
-        import datetime
         super().__init__(
             event_type=EventType.DAILY_RESET_COMPLETED,
             user_id=SYSTEM_USER_ID,
@@ -312,5 +311,77 @@ class DailyResetCompletedEvent(DomainEvent):
                 "quests_generated": quests_generated,
                 "quests_expired": quests_expired,
                 "duration_ms": duration_ms,
+            },
+        )
+
+
+class DungeonRaidEvent(DomainEvent):
+    """Base event for all dungeon raid lifecycle transitions."""
+
+    def __init__(
+        self,
+        event_type: EventType,
+        user_id: uuid.UUID | str,
+        raid_id: uuid.UUID,
+        data: Dict[str, Any] | None = None,
+    ):
+        payload = {"raid_id": str(raid_id)}
+        if data:
+            payload.update(data)
+        super().__init__(
+            event_type=event_type,
+            user_id=user_id,
+            source="DungeonEngine",
+            data=payload,
+        )
+
+
+class DungeonRaidStartedEvent(DungeonRaidEvent):
+    def __init__(self, user_id: uuid.UUID | str, raid_id: uuid.UUID, instance_id: uuid.UUID):
+        super().__init__(
+            EventType.DUNGEON_RAID_STARTED,
+            user_id,
+            raid_id,
+            {"instance_id": str(instance_id)},
+        )
+
+
+class DungeonRaidCompletedEvent(DungeonRaidEvent):
+    def __init__(self, user_id: uuid.UUID | str, raid_id: uuid.UUID, elapsed_seconds: float):
+        super().__init__(
+            EventType.DUNGEON_RAID_COMPLETED,
+            user_id,
+            raid_id,
+            {"elapsed_seconds": elapsed_seconds},
+        )
+
+
+class DungeonRaidFailedEvent(DungeonRaidEvent):
+    def __init__(self, user_id: uuid.UUID | str, raid_id: uuid.UUID, reason: str):
+        super().__init__(
+            EventType.DUNGEON_RAID_FAILED,
+            user_id,
+            raid_id,
+            {"reason": reason},
+        )
+
+
+class DungeonRaidRewardedEvent(DungeonRaidEvent):
+    def __init__(
+        self,
+        user_id: uuid.UUID | str,
+        raid_id: uuid.UUID,
+        xp_earned: int,
+        gold_earned: int,
+        reward_context: Dict[str, Any],
+    ):
+        super().__init__(
+            EventType.DUNGEON_RAID_REWARDED,
+            user_id,
+            raid_id,
+            {
+                "xp_earned": xp_earned,
+                "gold_earned": gold_earned,
+                "reward_context": reward_context,
             },
         )

@@ -33,3 +33,9 @@ class EventType(str, Enum):
     TITLE_GRANTED = "title_granted"
     ARTIFACT_GRANTED = "artifact_granted"
     DAILY_RESET_COMPLETED = "daily_reset_completed"
+
+    # Dungeon / Gate events
+    DUNGEON_RAID_STARTED = "dungeon_raid_started"
+    DUNGEON_RAID_COMPLETED = "dungeon_raid_completed"
+    DUNGEON_RAID_FAILED = "dungeon_raid_failed"
+    DUNGEON_RAID_REWARDED = "dungeon_raid_rewarded"

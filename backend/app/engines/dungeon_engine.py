@@ -79,6 +79,7 @@ class DungeonEngine:
         expires_at = current_time + timedelta(seconds=duration)
 
         raid = DungeonRaid(
+            id=uuid.uuid4(),
             hunter_id=hunter_id,
             instance_id=instance.id,
             status=DungeonRaidStatus.ACTIVE,
@@ -122,7 +123,10 @@ class DungeonEngine:
         raid.status = DungeonRaidStatus.COMPLETED
         raid.completed_at = current_time
 
-        elapsed = (current_time - raid.started_at).total_seconds()
+        started_at = raid.started_at
+        if started_at.tzinfo is None:
+            started_at = started_at.replace(tzinfo=timezone.utc)
+        elapsed = (current_time - started_at).total_seconds()
 
         event = DungeonRaidCompletedEvent(
             user_id=raid.hunter_id,

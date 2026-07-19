@@ -70,7 +70,10 @@ class DungeonRaidResponse(BaseModel):
         now = datetime.now(timezone.utc)
         rem = 0
         if raid.status == DungeonRaidStatus.ACTIVE:
-            rem = max(0, int((raid.expires_at - now).total_seconds()))
+            expires_at = raid.expires_at
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            rem = max(0, int((expires_at - now).total_seconds()))
             
         reward_ctx = None
         if raid.reward_context:

@@ -1,9 +1,11 @@
 import logging
+import uuid
 from sqlalchemy.orm import Session
 from app.core.events.base_event import DomainEvent
 from app.core.events.event_types import EventType
 from app.core.events.event_bus import event_bus
 from app.models.user import HunterTimeline, TimelineEventType
+from app.models.dungeon import DungeonRaid
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,40 @@ def handle_timeline_events(db: Session, event: DomainEvent) -> None:
         title = f"Rank Shift: Rank {new_rank}"
         details = f"Aura index measured. Rank shifted to '{new_rank}'."
         
+    elif event.event_type == EventType.DUNGEON_RAID_REWARDED:
+        timeline_evt_type = TimelineEventType.ACTIVITY_COMPLETED
+        raid_id_str = event.data.get("raid_id")
+        if raid_id_str:
+            raid = db.get(DungeonRaid, uuid.UUID(raid_id_str))
+            if raid:
+                title = f"Cleared Gate: {raid.instance.template.title}"
+                details = (
+                    f"Successfully conquered the {raid.instance.template.rank_requirement.value}-Rank gate. "
+                    f"Defeated boss '{raid.instance.template.boss_name}'. "
+                    f"Earned {event.data.get('xp_earned', 0)} XP and {event.data.get('gold_earned', 0)} Gold."
+                )
+            else:
+                title = "Cleared Gate"
+                details = "Dungeon raid completed and rewards granted."
+        else:
+            title = "Cleared Gate"
+            details = "Dungeon raid completed and rewards granted."
+
+    elif event.event_type == EventType.DUNGEON_RAID_FAILED:
+        timeline_evt_type = TimelineEventType.ACTIVITY_COMPLETED
+        raid_id_str = event.data.get("raid_id")
+        if raid_id_str:
+            raid = db.get(DungeonRaid, uuid.UUID(raid_id_str))
+            if raid:
+                title = f"Failed Gate: {raid.instance.template.title}"
+                details = f"Raid attempt failed. Reason: {event.data.get('reason', 'Time Limit Exceeded')}."
+            else:
+                title = "Failed Gate"
+                details = "Dungeon raid attempt failed."
+        else:
+            title = "Failed Gate"
+            details = "Dungeon raid attempt failed."
+
     else:
         return
 
@@ -71,3 +107,5 @@ def register_timeline_subscriber() -> None:
     event_bus.subscribe(EventType.LEVEL_UP, handle_timeline_events)
     event_bus.subscribe(EventType.ACHIEVEMENT_UNLOCKED, handle_timeline_events)
     event_bus.subscribe(EventType.RANK_UP, handle_timeline_events)
+    event_bus.subscribe(EventType.DUNGEON_RAID_REWARDED, handle_timeline_events)
+    event_bus.subscribe(EventType.DUNGEON_RAID_FAILED, handle_timeline_events)

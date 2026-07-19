@@ -4,6 +4,7 @@ from app.core.events.subscribers.notification_subscriber import register_notific
 from app.core.events.subscribers.timeline_subscriber import register_timeline_subscriber
 from app.core.events.subscribers.rank_subscriber import register_rank_subscriber
 from app.core.events.subscribers.audit_subscriber import register_audit_subscriber
+from app.core.events.subscribers.dungeon_subscriber import register_dungeon_subscriber
 
 
 def register_all_subscribers() -> None:
@@ -16,3 +17,4 @@ def register_all_subscribers() -> None:
     register_timeline_subscriber()
     register_rank_subscriber()
     register_audit_subscriber()
+    register_dungeon_subscriber()

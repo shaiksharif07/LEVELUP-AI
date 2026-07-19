@@ -65,6 +65,7 @@ class RewardSource(str, Enum):
     EVENT = "event"
     REFERRAL = "referral"
     AI_COACH = "ai_coach"
+    DUNGEON = "dungeon"
 
 
 @dataclass

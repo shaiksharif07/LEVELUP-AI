@@ -31,3 +31,7 @@ def register_audit_subscriber() -> None:
     event_bus.subscribe(EventType.ACHIEVEMENT_UNLOCKED, handle_audit_events)
     event_bus.subscribe(EventType.RANK_UP, handle_audit_events)
     event_bus.subscribe(EventType.STATS_UPDATED, handle_audit_events)
+    event_bus.subscribe(EventType.DUNGEON_RAID_STARTED, handle_audit_events)
+    event_bus.subscribe(EventType.DUNGEON_RAID_COMPLETED, handle_audit_events)
+    event_bus.subscribe(EventType.DUNGEON_RAID_FAILED, handle_audit_events)
+    event_bus.subscribe(EventType.DUNGEON_RAID_REWARDED, handle_audit_events)

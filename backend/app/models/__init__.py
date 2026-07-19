@@ -38,3 +38,10 @@ from app.models.quest import (
     HunterQuest,
     QuestHistory,
 )
+from app.models.dungeon import (
+    DungeonInstanceStatus,
+    DungeonRaidStatus,
+    DungeonTemplate,
+    DungeonInstance,
+    DungeonRaid,
+)

@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Float, Date, Enum as SQLEnum
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Float, Date, JSON, Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -296,6 +296,9 @@ class InventoryItem(Base):
     is_equipped: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     acquired_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+    properties: Mapped[dict] = mapped_column(
+        JSON, default=dict, server_default="{}", nullable=False
     )
 
     # Relationships

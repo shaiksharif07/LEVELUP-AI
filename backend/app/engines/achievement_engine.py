@@ -1,8 +1,12 @@
-"""Pure domain engine evaluating achievement unlocks and tracking progress."""
-
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
+
+
+from sqlalchemy import select
+
+from app.core.events import EventType
 
 from app.core.shared.results.engine_result import EngineResult
 from app.models.achievement import AchievementModel, HunterAchievementProgress
@@ -12,12 +16,25 @@ from app.models.achievement import AchievementModel, HunterAchievementProgress
 class AchievementCompletedEvent:
     """Domain event emitted when an achievement threshold is completed."""
 
-    user_id: str
+    user_id: uuid.UUID
     achievement_name: str
     gold_reward: int
     xp_reward: int
     title_reward: Optional[str]
-    event_type: str = "AchievementCompletedEvent"
+    source: str = "AchievementEngine"
+    event_type: Any = EventType.ACHIEVEMENT_UNLOCKED
+
+
+    @property
+    def data(self) -> Dict[str, Any]:
+        return {
+            "user_id": str(self.user_id),
+            "achievement_name": self.achievement_name,
+            "gold_reward": self.gold_reward,
+            "xp_reward": self.xp_reward,
+            "title_reward": self.title_reward,
+        }
+
 
 
 class AchievementEngine:
@@ -27,9 +44,10 @@ class AchievementEngine:
         self,
         achievement: AchievementModel,
         current_progress_record: Optional[HunterAchievementProgress],
-        user_id: str,
+        user_id: uuid.UUID,
         increment_amount: int = 1,
     ) -> EngineResult[HunterAchievementProgress]:
+
         """Evaluate progress increment and determine if achievement status transitions to completed."""
         if current_progress_record and current_progress_record.is_completed:
             return EngineResult.ok(data=current_progress_record)
@@ -65,3 +83,92 @@ class AchievementEngine:
             )
 
         return EngineResult.ok(data=record, events=events)
+
+
+def evaluate_rules(db: Any, user_id: Any) -> List[str]:
+    """Backward compatibility helper evaluating achievements and granting rewards for unlocked ones."""
+    from app.models.user import Profile, Achievement, HunterAchievement, AchievementConditionType
+
+    profile = db.get(Profile, user_id)
+    if not profile:
+        return []
+
+    achievements = db.execute(select(Achievement)).scalars().all()
+    unlocked_names: List[str] = []
+
+    for ach in achievements:
+        # Check if already unlocked
+        stmt = select(HunterAchievement).where(
+            HunterAchievement.hunter_id == user_id,
+            HunterAchievement.achievement_id == ach.id,
+        )
+        existing = db.execute(stmt).scalars().first()
+        if existing:
+            continue
+
+        should_unlock = False
+        if ach.condition_type == AchievementConditionType.LEVEL:
+            try:
+                target_lvl = int(ach.condition_value)
+                if profile.level >= target_lvl:
+                    should_unlock = True
+            except ValueError:
+                pass
+        elif ach.condition_type == AchievementConditionType.RANK:
+            if profile.rank == ach.condition_value:
+                should_unlock = True
+        elif ach.condition_type == AchievementConditionType.POWER_SCORE:
+            try:
+                target_power = int(ach.condition_value)
+                if profile.power_score >= target_power:
+                    should_unlock = True
+            except ValueError:
+                pass
+
+        if should_unlock:
+            ha = HunterAchievement(
+                hunter_id=user_id,
+                achievement_id=ach.id,
+                unlocked_at=datetime.now(timezone.utc),
+            )
+            db.add(ha)
+
+            if ach.xp_reward > 0:
+                from app.engines.xp_engine import record_xp
+                record_xp(db=db, user_id=user_id, source="Achievement Reward", amount=ach.xp_reward)
+
+            unlocked_names.append(ach.name)
+
+
+
+    if unlocked_names:
+        db.add(profile)
+        db.flush()
+
+    return unlocked_names
+
+
+
+def seed_achievements(db: Any) -> None:
+    """Backward compatibility helper function seeding default achievements into DB."""
+    from app.models.user import Achievement, AchievementConditionType
+
+    defaults = [
+        ("First Step", "Complete your first quest.", AchievementConditionType.LEVEL, "1", 50),
+        ("S-Rank Legend", "Reach S-Rank Hunter status.", AchievementConditionType.RANK, "S", 500),
+        ("Monarch's Domain", "Survive a Red Gate.", AchievementConditionType.POWER_SCORE, "1000", 200),
+        ("Shadow Army", "Arise 10 Shadow Soldiers.", AchievementConditionType.POWER_SCORE, "5000", 1000),
+    ]
+
+    for name, desc, ctype, target, xp_rew in defaults:
+        stmt = select(Achievement).where(Achievement.name == name)
+        existing = db.execute(stmt).scalars().first()
+        if not existing:
+            ach = Achievement(name=name, description=desc, condition_type=ctype, condition_value=target, xp_reward=xp_rew)
+            db.add(ach)
+    db.flush()
+
+
+
+
+

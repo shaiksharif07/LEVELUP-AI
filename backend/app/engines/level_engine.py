@@ -3,8 +3,10 @@
 import math
 import uuid
 from dataclasses import dataclass
-from typing import List
+from typing import Any, Dict, List
 
+
+from app.core.events import EventType
 from app.core.shared.results.engine_result import EngineResult
 
 
@@ -22,7 +24,21 @@ class HunterLevelUpEvent:
     new_level: int
     stat_points_gained: int
     skill_points_gained: int
-    event_type: str = "HunterLevelUpEvent"
+    source: str = "LevelEngine"
+    event_type: Any = EventType.LEVEL_UP
+
+
+    @property
+    def data(self) -> Dict[str, Any]:
+        return {
+            "user_id": str(self.user_id),
+            "old_level": self.old_level,
+            "new_level": self.new_level,
+            "stat_points_gained": self.stat_points_gained,
+            "skill_points_gained": self.skill_points_gained,
+        }
+
+
 
 
 @dataclass
@@ -109,3 +125,40 @@ class LevelEngine:
         )
 
         return EngineResult.ok(data=payload, events=events)
+
+
+def process_level_up(db: Any, user_id: uuid.UUID) -> Dict[str, Any]:
+    """Backward compatibility helper function evaluating level threshold for a user."""
+    from app.models.user import Profile
+
+    profile = db.get(Profile, user_id)
+    if not profile:
+        return {"leveled_up": False, "old_level": 1, "new_level": 1}
+
+    engine = LevelEngine()
+    result = engine.process_xp_gain(
+        user_id=user_id,
+        current_level=profile.level,
+        current_xp=profile.xp,
+        xp_gained=0,
+    )
+
+    if result.success and result.data:
+        payload = result.data
+        if payload.levels_gained > 0:
+            profile.level = payload.new_level
+            profile.xp = payload.current_xp
+            profile.stat_points += payload.stat_points_gained
+            profile.skill_points += payload.skill_points_gained
+            db.add(profile)
+            return {
+                "levelled_up": True,
+                "leveled_up": True,
+                "old_level": payload.old_level,
+                "new_level": payload.new_level,
+                "stat_points_gained": payload.stat_points_gained,
+            }
+
+    return {"levelled_up": False, "leveled_up": False, "old_level": profile.level, "new_level": profile.level}
+
+

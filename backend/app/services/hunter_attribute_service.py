@@ -43,19 +43,26 @@ class HunterAttributeService:
             profile.stat_points -= total_requested
             uow.db.add(profile)
 
+            # Ensure default attribute records are initialized
+            records_map = {
+                r.attribute_type: r
+                for r in self.attribute_repository.list_attributes_for_user(uow, user_id)
+            }
+
             # Apply points to each attribute record
             for attr_type, points in request.allocations.items():
                 if points <= 0:
                     continue
 
-                record = self.attribute_repository.get_attribute(uow, user_id, attr_type)
+                record = records_map.get(attr_type)
                 if not record:
                     raise ValueError(f"Attribute record for '{attr_type.value}' not found.")
 
                 record.bonus_value += points
                 self.attribute_repository.save_attribute(uow, record)
 
-            records = self.attribute_repository.list_attributes_for_user(uow, user_id)
+            records = list(records_map.values())
+
             details = [AttributeDetailSchema.model_validate(r) for r in records]
 
             logger.info(f"Hunter {user_id} allocated {total_requested} stat points.")

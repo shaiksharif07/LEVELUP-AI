@@ -42,9 +42,10 @@ class AchievementService:
             result = self.engine.evaluate_progress(
                 achievement=achievement,
                 current_progress_record=current_record,
-                user_id=str(user_id),
+                user_id=user_id,
                 increment_amount=increment_by,
             )
+
 
             if not result.success or not result.data:
                 raise ValueError(result.primary_error or "Failed to track achievement progress.")

@@ -1,45 +1,111 @@
+"""Pure domain engine governing Hunter Level, XP Curves, and Level Up rewards."""
+
+import math
 import uuid
-from sqlalchemy.orm import Session
-from app.models.user import Profile
-from app.engines.xp_engine import calculate_required_xp
+from dataclasses import dataclass
+from typing import List
+
+from app.core.shared.results.engine_result import EngineResult
 
 
-def process_level_up(db: Session, user_id: uuid.UUID) -> dict:
-    """
-    Checks if the hunter's current XP exceeds the requirement for their current level.
-    Runs iteratively to support multi-level jumps if massive XP is awarded.
-    Awards 5 attribute points per level and scales/restores vitals.
-    """
-    profile = db.get(Profile, user_id)
-    if not profile:
-        return {"levelled_up": False, "old_level": 1, "new_level": 1}
+MAX_HUNTER_LEVEL = 100
+STAT_POINTS_PER_LEVEL = 5
+SKILL_POINTS_PER_LEVEL = 1
 
-    original_level = profile.level
-    levelled_up = False
 
-    while True:
-        req_xp = calculate_required_xp(profile.level)
-        if profile.xp >= req_xp:
-            profile.xp -= req_xp
-            profile.level += 1
-            profile.stat_points += 5
-            
-            # Scale vitals on level up
-            profile.max_energy += 10
-            profile.energy = profile.max_energy
-            profile.max_health += 10
-            profile.health = profile.max_health
-            
-            levelled_up = True
-        else:
-            break
+@dataclass
+class HunterLevelUpEvent:
+    """Domain event emitted when a hunter levels up."""
 
-    if levelled_up:
-        db.add(profile)
-        db.flush()
+    user_id: uuid.UUID
+    old_level: int
+    new_level: int
+    stat_points_gained: int
+    skill_points_gained: int
+    event_type: str = "HunterLevelUpEvent"
 
-    return {
-        "levelled_up": levelled_up,
-        "old_level": original_level,
-        "new_level": profile.level,
-    }
+
+@dataclass
+class LevelProgressionPayload:
+    old_level: int
+    new_level: int
+    levels_gained: int
+    current_xp: int
+    next_level_xp: int
+    stat_points_gained: int
+    skill_points_gained: int
+
+
+class LevelEngine:
+    """Pure domain engine managing XP requirements, level ups, and point distributions."""
+
+    @staticmethod
+    def get_xp_for_level(level: int) -> int:
+        """Calculate total cumulative XP needed to complete a level."""
+        if level >= MAX_HUNTER_LEVEL:
+            return 999_999_999
+        return int(100 * math.pow(level, 1.5))
+
+    def process_xp_gain(
+        self,
+        user_id: uuid.UUID,
+        current_level: int,
+        current_xp: int,
+        xp_gained: int,
+    ) -> EngineResult[LevelProgressionPayload]:
+        """Process XP addition, evaluate level threshold crossings, and compute awarded stat/skill points."""
+        if current_level >= MAX_HUNTER_LEVEL:
+            payload = LevelProgressionPayload(
+                old_level=MAX_HUNTER_LEVEL,
+                new_level=MAX_HUNTER_LEVEL,
+                levels_gained=0,
+                current_xp=0,
+                next_level_xp=999_999_999,
+                stat_points_gained=0,
+                skill_points_gained=0,
+            )
+            return EngineResult.ok(data=payload)
+
+        total_xp = current_xp + xp_gained
+        new_level = current_level
+        levels_gained = 0
+
+        while new_level < MAX_HUNTER_LEVEL:
+            req_xp = self.get_xp_for_level(new_level)
+            if total_xp >= req_xp:
+                total_xp -= req_xp
+                new_level += 1
+                levels_gained += 1
+            else:
+                break
+
+        if new_level >= MAX_HUNTER_LEVEL:
+            new_level = MAX_HUNTER_LEVEL
+            total_xp = 0
+
+        stat_points_gained = levels_gained * STAT_POINTS_PER_LEVEL
+        skill_points_gained = levels_gained * SKILL_POINTS_PER_LEVEL
+
+        events: List[HunterLevelUpEvent] = []
+        if levels_gained > 0:
+            events.append(
+                HunterLevelUpEvent(
+                    user_id=user_id,
+                    old_level=current_level,
+                    new_level=new_level,
+                    stat_points_gained=stat_points_gained,
+                    skill_points_gained=skill_points_gained,
+                )
+            )
+
+        payload = LevelProgressionPayload(
+            old_level=current_level,
+            new_level=new_level,
+            levels_gained=levels_gained,
+            current_xp=total_xp,
+            next_level_xp=self.get_xp_for_level(new_level),
+            stat_points_gained=stat_points_gained,
+            skill_points_gained=skill_points_gained,
+        )
+
+        return EngineResult.ok(data=payload, events=events)

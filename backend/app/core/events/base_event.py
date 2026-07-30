@@ -1,6 +1,6 @@
 import datetime
 import uuid
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from app.core.events.event_types import EventType
 
@@ -385,3 +385,32 @@ class DungeonRaidRewardedEvent(DungeonRaidEvent):
                 "reward_context": reward_context,
             },
         )
+
+
+class RewardsGrantedEvent(DomainEvent):
+    """Event emitted when the RewardEngine successfully processes and grants rewards for an entity."""
+
+    def __init__(
+        self,
+        user_id: uuid.UUID | str,
+        target_entity_type: str,
+        target_entity_id: uuid.UUID | str,
+        xp_granted: int,
+        gold_granted: int,
+        items_granted: List[Dict[str, Any]],
+        reward_context: Dict[str, Any],
+    ):
+        super().__init__(
+            event_type=EventType.REWARDS_GRANTED,
+            user_id=user_id,
+            source="RewardEngine",
+            data={
+                "target_entity_type": target_entity_type,
+                "target_entity_id": str(target_entity_id),
+                "xp_granted": xp_granted,
+                "gold_granted": gold_granted,
+                "items_granted": items_granted,
+                "reward_context": reward_context,
+            },
+        )
+

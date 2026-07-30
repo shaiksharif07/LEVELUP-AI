@@ -39,3 +39,4 @@ class EventType(str, Enum):
     DUNGEON_RAID_COMPLETED = "dungeon_raid_completed"
     DUNGEON_RAID_FAILED = "dungeon_raid_failed"
     DUNGEON_RAID_REWARDED = "dungeon_raid_rewarded"
+    REWARDS_GRANTED = "rewards_granted"

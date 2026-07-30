@@ -1,3 +1,5 @@
+"""Dungeon event subscriber executing reward engine calculations and dispatching RewardsGrantedEvent."""
+
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -6,15 +8,13 @@ from typing import Dict
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.events.base_event import DomainEvent
-from app.core.events.event_types import EventType
+from app.core.events.base_event import DomainEvent, RewardsGrantedEvent
 from app.core.events.event_bus import event_bus
-from app.engines.dungeon_engine import DungeonEngine
+from app.core.events.event_types import EventType
 from app.engines.reward_engine import RewardCommand, RewardEngine, RewardSource
 from app.models.dungeon import DungeonRaid, DungeonRaidStatus
-from app.models.user import Profile, HunterRank
 from app.models.quest import RewardType
-
+from app.models.user import HunterRank, Profile
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +33,8 @@ DIFFICULTY_SCALARS: Dict[HunterRank, float] = {
 
 def handle_dungeon_completed_event(db: Session, event: DomainEvent) -> None:
     """
-    Subscriber that intercepts dungeon completion, executes the RewardEngine,
-    logs metadata, and transitions the Raid state to REWARDED.
+    Subscriber that intercepts dungeon completion, computes multipliers, executes
+    the RewardEngine, and emits a RewardsGrantedEvent for the aggregate lifecycle service.
     """
     raid_id_str = event.data.get("raid_id")
     if not raid_id_str:
@@ -44,7 +44,7 @@ def handle_dungeon_completed_event(db: Session, event: DomainEvent) -> None:
     raid_id = uuid.UUID(raid_id_str)
     stmt = select(DungeonRaid).where(DungeonRaid.id == raid_id)
     raid = db.execute(stmt).scalars().first()
-    
+
     if not raid:
         logger.error(f"Raid session {raid_id} not found in database.")
         return
@@ -60,7 +60,7 @@ def handle_dungeon_completed_event(db: Session, event: DomainEvent) -> None:
 
     template = raid.instance.template
 
-    # 1. Resolve RewardPolicy multipliers
+    # 1. Resolve Reward Policy multipliers
     streak_mult = 1.0 + min(0.5, 0.05 * profile.streak)
     difficulty_mult = DIFFICULTY_SCALARS.get(template.rank_requirement, 1.0)
     event_mult = 1.0
@@ -92,7 +92,6 @@ def handle_dungeon_completed_event(db: Session, event: DomainEvent) -> None:
             source=RewardSource.DUNGEON,
         )
 
-        # 4. Transition status inside the Engine boundary
         reward_context = {
             "base_xp": base_xp,
             "base_gold": base_gold,
@@ -103,23 +102,23 @@ def handle_dungeon_completed_event(db: Session, event: DomainEvent) -> None:
             "final_gold": final_gold,
             "generated_at": datetime.now(timezone.utc).isoformat(),
         }
-        
-        dungeon_engine = DungeonEngine()
-        result = dungeon_engine.finalize_rewards(raid, reward_context)
-        
-        # Save updated raid to database
-        db.add(result.entity)
-        db.flush()
 
-        logger.info(f"Dungeon clear rewards finalized for raid {raid_id}.")
+        # 4. Emit RewardsGrantedEvent (Lifecycle Service will handle DungeonRaid aggregate transition)
+        rewards_granted_event = RewardsGrantedEvent(
+            user_id=raid.hunter_id,
+            target_entity_type="dungeon_raid",
+            target_entity_id=raid.id,
+            xp_granted=final_xp,
+            gold_granted=final_gold,
+            items_granted=[],
+            reward_context=reward_context,
+        )
 
-        # 5. Publish post-commit events to notify timeline, notification hubs
-        for rewarded_event in result.events:
-            event_bus.publish(db, rewarded_event)
+        event_bus.publish(db, rewards_granted_event)
+        logger.info(f"Published RewardsGrantedEvent for raid {raid_id}.")
 
     except Exception as e:
         logger.error(f"Failed to process dungeon clear rewards for raid {raid_id}: {str(e)}")
-        # Notice: We raise to support transaction rolling back
         raise e
 
 

@@ -100,10 +100,7 @@ class DungeonCommandService:
             
             # Save raid session
             raid = self.dungeon_raid_repository.save(uow, result.entity)
-
-        # Post-commit event publishing
-        for event in result.events:
-            event_bus.publish(uow.db, event)
+            uow.collect_events(result.events)
 
         return raid
 
@@ -128,12 +125,10 @@ class DungeonCommandService:
                 
             self.dungeon_repository.save_instance(uow, raid.instance)
             raid = self.dungeon_raid_repository.save(uow, result.entity)
-
-        # Post-commit event publishing
-        for event in result.events:
-            event_bus.publish(uow.db, event)
+            uow.collect_events(result.events)
 
         return raid
+
 
 
 class DungeonMaintenanceService:

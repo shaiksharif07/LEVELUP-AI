@@ -144,8 +144,10 @@ class Profile(Base):
     )
     streak: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     stat_points: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    skill_points: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     
     gold: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
     energy: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
     max_energy: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
     health: Mapped[int] = mapped_column(Integer, default=100, nullable=False)

@@ -53,6 +53,10 @@ from app.models.equipment import (
     LootTable,
     LootDropRule,
 )
+from app.models.hunter import (
+    AttributeType,
+    HunterAttributeModel,
+)
 
 __all__ = [
     "User",
@@ -102,6 +106,9 @@ __all__ = [
     "ItemTemplate",
     "LootTable",
     "LootDropRule",
+    "AttributeType",
+    "HunterAttributeModel",
 ]
+
 
 

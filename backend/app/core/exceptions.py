@@ -175,6 +175,6 @@ async def request_validation_exception_handler(request: Request, exc: RequestVal
 
 def register_exception_handlers(app: FastAPI) -> None:
     """Registers domain and default Starlette exception mapping handlers."""
-    app.add_exception_handler(AppException, app_exception_handler)
-    app.add_exception_handler(StarletteHTTPException, starlette_http_exception_handler)
-    app.add_exception_handler(RequestValidationError, request_validation_exception_handler)
+    app.add_exception_handler(AppException, app_exception_handler)  # pyright: ignore[reportArgumentType]
+    app.add_exception_handler(StarletteHTTPException, starlette_http_exception_handler)  # pyright: ignore[reportArgumentType]
+    app.add_exception_handler(RequestValidationError, request_validation_exception_handler)  # pyright: ignore[reportArgumentType]

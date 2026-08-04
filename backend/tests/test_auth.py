@@ -1,10 +1,8 @@
-import time
 import uuid
-from datetime import datetime, timedelta, timezone
 from fastapi import status
 from sqlalchemy import select
 
-from app.models.user import User, UserRole, Session, RefreshToken, AuditLog
+from app.models.user import User, UserRole
 
 
 def test_register_successful(client) -> None:

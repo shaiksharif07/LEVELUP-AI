@@ -16,3 +16,28 @@ from app.engines.quest_lifecycle_engine import (
     QuestVerificationFailed,
     QuestAlreadyArchived,
 )
+
+__all__ = [
+    "calculate_required_xp",
+    "record_xp",
+    "get_today_xp",
+    "process_level_up",
+    "calculate_power_score",
+    "resolve_rank",
+    "get_next_rank_progress",
+    "grow_attribute",
+    "spend_attribute_points",
+    "award_gold",
+    "award_item",
+    "seed_achievements",
+    "evaluate_rules",
+    "trigger_daily_reset",
+    "QuestGenerationEngine",
+    "QuestLifecycleEngine",
+    "QuestDomainException",
+    "InvalidQuestStateTransition",
+    "QuestAlreadyRewarded",
+    "QuestExpired",
+    "QuestVerificationFailed",
+    "QuestAlreadyArchived",
+]

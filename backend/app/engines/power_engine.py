@@ -40,7 +40,7 @@ def calculate_power_score(db: Session, user_id: uuid.UUID) -> int:
     # 3. Add Equipped Gear Bonus
     stmt_gear = select(func.sum(InventoryItem.power_bonus)).where(
         InventoryItem.user_id == user_id,
-        InventoryItem.is_equipped == True
+        InventoryItem.is_equipped
     )
     gear_bonus_result = db.execute(stmt_gear).scalar()
     gear_bonus = int(gear_bonus_result) if gear_bonus_result is not None else 0

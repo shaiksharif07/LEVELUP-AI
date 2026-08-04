@@ -38,7 +38,8 @@ def register(
     """
     Registers a new hunter and automatically initializes an E-Rank default profile.
     """
-    return auth_service.register(db, user_in)
+    user = auth_service.register(db, user_in)
+    return UserResponse.model_validate(user)
 
 
 @router.post(

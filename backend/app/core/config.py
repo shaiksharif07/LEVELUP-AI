@@ -16,16 +16,16 @@ class Settings(BaseSettings):
     DEBUG: bool = True
 
     # Database
-    DATABASE_URL: str
+    DATABASE_URL: str = "sqlite:///./levelup.db"
 
     # JWT Authentication
-    JWT_SECRET_KEY: str
+    JWT_SECRET_KEY: str = "default_secret_key_change_in_production"
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
     # Caching & Worker broker
-    REDIS_URL: str
+    REDIS_URL: str = "redis://localhost:6379/0"
 
     # CORS Configuration
     ALLOWED_ORIGINS: str = ""

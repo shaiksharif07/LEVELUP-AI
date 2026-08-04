@@ -1,6 +1,6 @@
 import math
 import uuid
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from app.models.user import XPHistory, Profile

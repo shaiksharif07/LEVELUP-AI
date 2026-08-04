@@ -10,12 +10,10 @@ from app.core.unit_of_work import SQLAlchemyUnitOfWork
 from app.models.hunter import AttributeType
 from app.models.user import User
 
-from app.repositories.achievement_repository import SQLAlchemyAchievementRepository
 from app.repositories.hunter_attribute_repository import SQLAlchemyHunterAttributeRepository
 from app.repositories.skill_repository import SQLAlchemySkillRepository
 from app.repositories.title_repository import SQLAlchemyTitleRepository
 from app.schemas.hunter import AllocateAttributePointsRequest, HunterAttributesResponse
-from app.services.achievement_service import AchievementService
 from app.services.hunter_attribute_service import HunterAttributeService
 from app.services.skill_service import SkillService
 from app.services.title_service import TitleService
@@ -127,15 +125,14 @@ def equip_title(
         import uuid
         from app.models.user import Profile
         from app.engines.power_engine import calculate_power_score
-        from app.engines.rank_engine import resolve_rank
         
         title_uuid = uuid.UUID(request.title_id)
-        assoc = service.equip_title(uow, current_user.id, title_uuid)
+        service.equip_title(uow, current_user.id, title_uuid)
         
         new_power = calculate_power_score(db, current_user.id)
         profile = db.get(Profile, current_user.id)
         if profile:
-            profile.rank = resolve_rank(new_power)
+            profile.power_score = new_power
             db.add(profile)
         db.commit()
 
@@ -143,7 +140,7 @@ def equip_title(
             "user_id": str(current_user.id),
             "stat_points": profile.stat_points if profile else 0,
             "power_score": new_power,
-            "rank": profile.rank.value if profile and hasattr(profile.rank, "value") else str(profile.rank) if profile else "E",
+            "rank": str(profile.rank) if profile else "E",
         }
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
@@ -235,7 +232,7 @@ def get_hunter_dashboard(
         "xp": profile.xp,
         "today_xp": today_xp,
         "power_score": profile.power_score,
-        "rank": profile.rank.value if hasattr(profile.rank, "value") else str(profile.rank),
+        "rank": str(profile.rank),
         "class_type": profile.class_type.value if hasattr(profile.class_type, "value") else str(profile.class_type),
         "next_rank_progress": next_progress,
         "title": profile.title,

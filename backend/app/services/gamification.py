@@ -1,5 +1,7 @@
 import math
+from sqlalchemy.orm import Session
 from app.models.user import Profile
+from app.engines.power_engine import calculate_power_score
 
 
 def calculate_xp_for_level(level: int) -> int:
@@ -24,10 +26,10 @@ def calculate_rank_for_attributes(
 ) -> str:
     """
     Calculates the hunter rank E, D, C, B, A, or S based on the sum of all attribute points.
-    - Rank E: Attribute Sum < 90
-    - Rank D: 90 <= Attribute Sum < 130
-    - Rank C: 130 <= Attribute Sum < 180
-    - Rank B: 180 <= Attribute Sum < 240
+    - Rank E: Attribute Sum < 50
+    - Rank D: 50 <= Attribute Sum < 90
+    - Rank C: 90 <= Attribute Sum < 150
+    - Rank B: 150 <= Attribute Sum < 240
     - Rank A: 240 <= Attribute Sum < 320
     - Rank S: Attribute Sum >= 320
     """
@@ -41,11 +43,11 @@ def calculate_rank_for_attributes(
         + knowledge
         + charisma
     )
-    if total < 90:
+    if total < 50:
         return "E"
-    elif total < 130:
+    elif total < 90:
         return "D"
-    elif total < 180:
+    elif total < 150:
         return "C"
     elif total < 240:
         return "B"
@@ -55,7 +57,7 @@ def calculate_rank_for_attributes(
         return "S"
 
 
-def process_gamification_progression(profile: Profile) -> dict:
+def process_gamification_progression(db: Session, profile: Profile) -> dict:
     """
     Evaluates level progression iteratively based on current XP.
     Awards unspent points (5 per level), scales max health/energy,
@@ -82,16 +84,8 @@ def process_gamification_progression(profile: Profile) -> dict:
             break
 
     # 2. Recalculate Rank
-    profile.rank = calculate_rank_for_attributes(
-        strength=profile.strength,
-        agility=profile.agility,
-        vitality=profile.vitality,
-        intelligence=profile.intelligence,
-        sense=profile.sense,
-        discipline=profile.discipline,
-        knowledge=profile.knowledge,
-        charisma=profile.charisma,
-    )
+    power_score = calculate_power_score(db, profile.user_id)
+    profile.power_score = power_score
 
     return {
         "levelled_up": profile.level > original_level,

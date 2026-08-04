@@ -1,6 +1,3 @@
-import pytest
-import uuid
-from datetime import datetime, timezone
 from sqlalchemy import select
 
 from app.models.user import User, Profile

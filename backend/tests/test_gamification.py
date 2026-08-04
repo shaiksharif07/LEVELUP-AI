@@ -1,5 +1,4 @@
-import pytest
-from datetime import datetime, timezone, date
+from datetime import date
 from fastapi import status
 from sqlalchemy import select
 
@@ -7,20 +6,10 @@ from app.models.user import (
     User,
     Profile,
     HunterAttribute,
-    InventoryItem,
     ItemType,
-    HunterRank,
-    HunterClass,
-    HunterStatus,
-    TimelineEventType,
-    XPHistory,
-    HunterTimeline,
-    Notification,
 )
 from app.engines.achievement_engine import seed_achievements
-from app.engines.xp_engine import get_today_xp
 from app.engines.power_engine import calculate_power_score
-from app.engines.rank_engine import resolve_rank, get_next_rank_progress
 from app.engines.system_engine import trigger_daily_reset
 from app.core.events.base_event import DomainEvent
 from app.core.events.event_types import EventType
@@ -32,7 +21,7 @@ def test_seed_achievements_engine(db_session) -> None:
     seed_achievements(db_session)
     
     # Verify count and names
-    stmt = select(User).limit(1)  # simple query
+    select(User).limit(1)  # simple query
     # Check achievements
     from app.models.user import Achievement
     achievements = db_session.execute(select(Achievement)).scalars().all()
@@ -204,7 +193,6 @@ def test_system_engine_daily_resets(db_session) -> None:
     db_session.flush()
 
     # Seed initial attributes for power score queries
-    from app.models.user import HunterAttribute
     for name in ["strength", "agility", "vitality", "intelligence", "perception", "discipline", "knowledge", "charisma"]:
         db_session.add(HunterAttribute(profile_id=user.id, name=name, current_value=10))
     db_session.commit()

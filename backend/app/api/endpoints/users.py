@@ -1,5 +1,5 @@
 import uuid
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
@@ -27,7 +27,7 @@ def get_me(current_user: User = Depends(get_current_user)) -> UserResponse:
     """
     Returns full details for the authenticated user, including level and statistics.
     """
-    return current_user
+    return UserResponse.model_validate(current_user)
 
 
 @router.get(

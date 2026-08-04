@@ -30,10 +30,9 @@ def trigger_daily_reset(db: Session, user_id: uuid.UUID) -> dict:
             "today_completed": today_progress.is_completed,
         }
 
-    # 2. Check yesterday's completion status to keep or break streak
-    yesterday_date = today_date - timedelta(days=1) if 'timedelta' in globals() else date.today()
-    # Simple import
     from datetime import timedelta
+
+    # 2. Check yesterday's completion status to keep or break streak
     yesterday_date = today_date - timedelta(days=1)
     
     stmt_yesterday = select(DailyProgress).where(

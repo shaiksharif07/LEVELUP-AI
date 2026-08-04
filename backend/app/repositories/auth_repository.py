@@ -185,7 +185,7 @@ class SecurityRepository:
         # Revoke all sessions
         stmt_sessions = (
             update(UserSession)
-            .where(UserSession.user_id == user_id, UserSession.is_revoked == False)
+            .where(UserSession.user_id == user_id, UserSession.is_revoked.is_(False))
             .values(is_revoked=True)
         )
         db.execute(stmt_sessions)
@@ -305,7 +305,7 @@ class SecurityRepository:
     def get_dashboard_metrics(self, db: Session) -> dict:
         total_hunters = db.query(func.count(User.id)).scalar() or 0
         active_sessions = db.query(func.count(UserSession.id)).filter(
-            UserSession.is_revoked == False, UserSession.expires_at > datetime.now(timezone.utc)
+            UserSession.is_revoked.is_(False), UserSession.expires_at > datetime.now(timezone.utc)
         ).scalar() or 0
         
         # Locked accounts
@@ -314,12 +314,12 @@ class SecurityRepository:
         ).scalar() or 0
         
         # Verified hunters
-        verified_hunters = db.query(func.count(User.id)).filter(User.is_verified == True).scalar() or 0
+        verified_hunters = db.query(func.count(User.id)).filter(User.is_verified.is_(True)).scalar() or 0
         
         # Failed logins today (naive UTC check)
         today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
         failed_logins_today = db.query(func.count(LoginHistory.id)).filter(
-            LoginHistory.success == False, LoginHistory.created_at >= today
+            LoginHistory.success.is_(False), LoginHistory.created_at >= today
         ).scalar() or 0
 
         return {
@@ -334,7 +334,7 @@ class SecurityRepository:
     def get_active_sessions_by_user(self, db: Session, user_id: uuid.UUID) -> list[UserSession]:
         stmt = select(UserSession).where(
             UserSession.user_id == user_id,
-            UserSession.is_revoked == False,
+            UserSession.is_revoked.is_(False),
             UserSession.expires_at > datetime.now(timezone.utc),
         )
         return list(db.execute(stmt).scalars().all())
@@ -360,7 +360,7 @@ class SecurityRepository:
             .where(
                 UserSession.user_id == user_id,
                 UserSession.id != active_session_id,
-                UserSession.is_revoked == False
+                UserSession.is_revoked.is_(False)
             )
             .values(is_revoked=True)
         )

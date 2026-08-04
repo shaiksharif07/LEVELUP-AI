@@ -1,10 +1,10 @@
 import uuid
 import logging
 from abc import ABC, abstractmethod
-from datetime import datetime, timezone, date
-from typing import Any, Dict, List, Optional, Protocol
+from datetime import datetime, timezone
+from typing import List, Optional
 
-from sqlalchemy import select, and_, func
+from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
 from app.models.quest import (
@@ -14,9 +14,6 @@ from app.models.quest import (
     QuestReward,
     HunterQuest,
     QuestFrequency,
-    QuestDomain,
-    QuestClassification,
-    QuestDifficulty,
     QuestStatus,
     QuestSource,
     RewardType,
@@ -84,8 +81,8 @@ class SQLAlchemyQuestTemplateRepository(QuestTemplateRepository):
     ) -> List[QuestTemplate]:
         stmt = select(QuestTemplate).where(
             QuestTemplate.frequency == frequency,
-            QuestTemplate.is_active == True,
-            QuestTemplate.deleted_at == None
+            QuestTemplate.is_active.is_(True),
+            QuestTemplate.deleted_at.is_(None)
         )
         return list(db.execute(stmt).scalars().all())
 
@@ -369,9 +366,9 @@ class WeeklyQuestStrategy(BaseQuestStrategy):
     ) -> List[HunterQuest]:
         selected = self.selection_policy.select_templates(templates, difficulty_score, active_quests)
         
-        # Weekly quests expire in 7 days
-        expires_at = datetime.now(timezone.utc) + timedelta(days=7) if 'timedelta' in globals() else datetime.now(timezone.utc)
         from datetime import timedelta
+
+        # Weekly quests expire in 7 days
         expires_at = datetime.now(timezone.utc) + timedelta(days=7)
         
         results = []

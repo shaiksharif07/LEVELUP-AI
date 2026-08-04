@@ -13,6 +13,7 @@ VALID_SLOT_TYPES: Dict[EquipmentSlot, List[ItemType]] = {
     EquipmentSlot.WEAPON_OFF: [ItemType.WEAPON, ItemType.ARMOR],  # Shields / Offhand weapons
     EquipmentSlot.HELMET: [ItemType.ARMOR],
     EquipmentSlot.CHEST: [ItemType.ARMOR],
+    EquipmentSlot.GLOVES: [ItemType.ARMOR],
     EquipmentSlot.LEGS: [ItemType.ARMOR],
     EquipmentSlot.BOOTS: [ItemType.ARMOR],
     EquipmentSlot.RING: [ItemType.ARMOR, ItemType.ARTIFACT],
@@ -116,4 +117,31 @@ class EquipmentEngine:
                         norm_key = str(stat_name).lower()
                         totals[norm_key] = totals.get(norm_key, 0) + int(val)
 
+            # Include affixes stats
+            if hasattr(item, "affixes") and item.affixes:
+                for affix in item.affixes:
+                    norm_key = affix.stat_name.lower()
+                    totals[norm_key] = totals.get(norm_key, 0) + int(affix.value)
+
         return totals
+
+    def compare_items(
+        self, item_a: InventoryItem, item_b: InventoryItem
+    ) -> Dict[str, Any]:
+        """Compare stats between two items."""
+        stats_a = self.calculate_cumulative_stats([item_a])
+        stats_b = self.calculate_cumulative_stats([item_b])
+
+        diff: Dict[str, int] = {}
+        all_keys = set(stats_a.keys()).union(stats_b.keys())
+        for key in all_keys:
+            val_a = stats_a.get(key, 0)
+            val_b = stats_b.get(key, 0)
+            diff[key] = val_b - val_a
+
+        return {
+            "item_a": item_a.item_name,
+            "item_b": item_b.item_name,
+            "power_diff": item_b.power_bonus - item_a.power_bonus,
+            "stat_diff": diff,
+        }

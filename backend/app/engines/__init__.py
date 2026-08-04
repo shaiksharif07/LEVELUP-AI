@@ -16,6 +16,12 @@ from app.engines.quest_lifecycle_engine import (
     QuestVerificationFailed,
     QuestAlreadyArchived,
 )
+from app.engines.inventory_engine import InventoryEngine
+from app.engines.equipment_engine import EquipmentEngine
+from app.engines.stacking_engine import StackingEngine
+from app.engines.weight_engine import WeightEngine, EncumbranceState
+from app.engines.durability_engine import DurabilityEngine
+from app.engines.loot_engine import LootEngine, LootContext, LootSource
 
 __all__ = [
     "calculate_required_xp",
@@ -40,4 +46,13 @@ __all__ = [
     "QuestExpired",
     "QuestVerificationFailed",
     "QuestAlreadyArchived",
+    "InventoryEngine",
+    "EquipmentEngine",
+    "StackingEngine",
+    "WeightEngine",
+    "EncumbranceState",
+    "DurabilityEngine",
+    "LootEngine",
+    "LootContext",
+    "LootSource",
 ]

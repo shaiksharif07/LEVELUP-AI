@@ -1,11 +1,14 @@
 import uuid
 from datetime import date as python_date, datetime, timezone
 from enum import Enum
+from typing import Optional
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Float, Date, JSON, Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
+from app.models.inventory import InventoryContainer
+from app.models.item import BoundStatus, ItemCategory
 
 
 class UserRole(str, Enum):
@@ -116,6 +119,9 @@ class User(Base):
     )
     inventory_items: Mapped[list["InventoryItem"]] = relationship(
         "InventoryItem", back_populates="user", cascade="all, delete-orphan"
+    )
+    containers: Mapped[list["InventoryContainer"]] = relationship(
+        "InventoryContainer", back_populates="owner", cascade="all, delete-orphan"
     )
     daily_progresses: Mapped[list["DailyProgress"]] = relationship(
         "DailyProgress", back_populates="user", cascade="all, delete-orphan"
@@ -290,21 +296,78 @@ class InventoryItem(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
+    container_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("inventory_containers.id", ondelete="CASCADE"), nullable=True
+    )
+    template_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("item_templates.id", ondelete="SET NULL"), nullable=True
+    )
+
+    serial_number: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), default=uuid.uuid4, nullable=False
+    )
     item_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    category: Mapped[ItemCategory] = mapped_column(
+        SQLEnum(ItemCategory), default=ItemCategory.WEAPON, nullable=False
+    )
     item_type: Mapped[ItemType] = mapped_column(SQLEnum(ItemType), nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     rarity: Mapped[str] = mapped_column(String(50), default="Common", nullable=False)
     power_bonus: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    slot_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    position_x: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    position_y: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    current_durability: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
+    max_durability: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
+    weight: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    max_stack_size: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    is_stackable: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    enchant_level: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    bound_status: Mapped[BoundStatus] = mapped_column(
+        SQLEnum(BoundStatus), default=BoundStatus.UNBOUND, nullable=False
+    )
+
+    tradeable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    destroyable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    droppable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    sellable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+    last_owner_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+
     is_equipped: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_favorite: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_locked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     acquired_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
     )
+    acquired_source: Mapped[str] = mapped_column(String(100), default="Loot", nullable=False)
+
+    tags: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
     properties: Mapped[dict] = mapped_column(
         JSON, default=dict, server_default="{}", nullable=False
     )
 
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
     # Relationships
     user: Mapped["User"] = relationship("User", back_populates="inventory_items")
+    container: Mapped[Optional["InventoryContainer"]] = relationship("InventoryContainer", back_populates="items")  # type: ignore # noqa: F821
+    template: Mapped[Optional["ItemTemplate"]] = relationship("ItemTemplate")  # type: ignore # noqa: F821
+    affixes: Mapped[list["ItemAffix"]] = relationship("ItemAffix", back_populates="inventory_item", cascade="all, delete-orphan")  # type: ignore # noqa: F821
 
 
 class DailyProgress(Base):

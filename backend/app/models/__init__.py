@@ -23,6 +23,21 @@ from app.models.user import (
     PasswordResetToken,
     AuditLog,
 )
+from app.models.item import (
+    ItemCategory,
+    ContainerType,
+    ContainerVisibility,
+    BoundStatus,
+    ItemStats,
+)
+from app.models.inventory import (
+    InventoryContainer,
+    ItemAffix,
+    ItemEnchantment,
+    ItemGem,
+    RepairHistory,
+    TradeHistory,
+)
 from app.models.quest import (
     QuestFrequency,
     QuestDomain,
@@ -50,6 +65,8 @@ from app.models.equipment import (
     Rarity,
     ConsumableEffectType,
     ItemTemplate,
+    Loadout,
+    Equipment,
     LootTable,
     LootDropRule,
 )
@@ -82,6 +99,17 @@ __all__ = [
     "EmailVerificationToken",
     "PasswordResetToken",
     "AuditLog",
+    "ItemCategory",
+    "ContainerType",
+    "ContainerVisibility",
+    "BoundStatus",
+    "ItemStats",
+    "InventoryContainer",
+    "ItemAffix",
+    "ItemEnchantment",
+    "ItemGem",
+    "RepairHistory",
+    "TradeHistory",
     "QuestFrequency",
     "QuestDomain",
     "QuestClassification",
@@ -104,11 +132,10 @@ __all__ = [
     "Rarity",
     "ConsumableEffectType",
     "ItemTemplate",
+    "Loadout",
+    "Equipment",
     "LootTable",
     "LootDropRule",
     "AttributeType",
     "HunterAttributeModel",
 ]
-
-
-

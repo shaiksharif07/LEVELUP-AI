@@ -132,9 +132,10 @@ class SQLAlchemyEquipmentRepository(EquipmentRepository):
             InventoryItem.deleted_at.is_(None),
         )
         items = uow.db.execute(stmt).scalars().all()
+        slot_val = slot.value if hasattr(slot, "value") else str(slot)
         for item in items:
             props = item.properties or {}
-            if props.get("slot") == slot.value:
+            if props.get("slot") == slot_val:
                 return item
         return None
 

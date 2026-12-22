@@ -62,7 +62,7 @@ def test_redis_rate_limiter_cross_worker_expiry_and_recovery(redis_client):
         worker_b(req)
 
         # Simulate transient Redis outage -> falls back to bounded memory without crashing
-        with patch.object(rate_limit.redis, "from_url", side_effect=ConnectionError("down")):
+        with patch.object(rate_limit, "get_redis_client", side_effect=ConnectionError("down")):
             worker_a(req)
 
         # Automatic recovery once Redis returns

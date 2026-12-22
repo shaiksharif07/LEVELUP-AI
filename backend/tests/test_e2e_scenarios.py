@@ -66,7 +66,13 @@ def _get_auth_headers(client, username: str = "jinwoo_e2e") -> dict:
 
 
 def _seed_hunter_attributes(db_session, user_id: uuid.UUID) -> None:
-    """Seed baseline 8 attributes for a hunter profile."""
+    """Ensure baseline 8 attributes exist for a hunter profile without duplicating."""
+    existing = {
+        a.name
+        for a in db_session.execute(
+            select(HunterAttribute).where(HunterAttribute.profile_id == user_id)
+        ).scalars().all()
+    }
     for name in [
         "strength",
         "agility",
@@ -77,8 +83,8 @@ def _seed_hunter_attributes(db_session, user_id: uuid.UUID) -> None:
         "knowledge",
         "charisma",
     ]:
-        attr = HunterAttribute(profile_id=user_id, name=name, current_value=10)
-        db_session.add(attr)
+        if name not in existing:
+            db_session.add(HunterAttribute(profile_id=user_id, name=name, current_value=10))
     db_session.commit()
 
 

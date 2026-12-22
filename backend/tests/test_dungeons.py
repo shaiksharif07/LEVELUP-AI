@@ -44,6 +44,12 @@ def _get_auth_headers(client, username="jinwoo_dungeon") -> dict:
 
 
 def _seed_hunter_attributes(db_session, user_id: uuid.UUID):
+    existing = {
+        a.name
+        for a in db_session.execute(
+            select(HunterAttribute).where(HunterAttribute.profile_id == user_id)
+        ).scalars().all()
+    }
     for name in [
         "strength",
         "agility",
@@ -54,7 +60,8 @@ def _seed_hunter_attributes(db_session, user_id: uuid.UUID):
         "knowledge",
         "charisma",
     ]:
-        db_session.add(HunterAttribute(profile_id=user_id, name=name, current_value=10))
+        if name not in existing:
+            db_session.add(HunterAttribute(profile_id=user_id, name=name, current_value=10))
     db_session.commit()
 
 

@@ -51,9 +51,12 @@ Failure responses use the same envelope with `success: false`, `data: null`, and
 ### 3.1 Authentication & Quests (Release 1)
 - `POST /api/v1/auth/register` — Register a new hunter profile
 - `POST /api/v1/auth/login` — Authenticate and receive JWT tokens
+- `POST /api/v1/auth/logout` — Revoke refresh token and (when `Authorization: Bearer` header is supplied) revoke the access token `jti`
+- `POST /api/v1/auth/forgot-password` — Enumeration-safe password reset request (never returns raw reset tokens; outbound email delivery not yet integrated)
 - `POST /api/v1/quests/generate` — Generate daily/weekly/monthly quests
 - `PATCH /api/v1/quests/{id}/progress` — Update quest progress
 - `POST /api/v1/quests/{id}/reward` — Claim quest rewards
+- `POST /api/v1/progression/process` — **ADMIN-only** XP/Gold grant endpoint (non-negative bounds enforced)
 
 ### 3.2 Item Catalog (`Items`)
 - `GET /api/v1/items?page=1&page_size=20&category=&rarity=&slot=&rank_requirement=&search=`
@@ -64,7 +67,7 @@ Failure responses use the same envelope with `success: false`, `data: null`, and
 ### 3.3 Player Inventory (`Inventory`)
 - `GET /api/v1/inventory` — Paginated inventory with category, type, rarity, container, equipped, favorite, and search filters
 - `GET /api/v1/inventory/{item_id}` — Single owned item details
-- `POST /api/v1/inventory/items` — Add item (ownership, container capacity, and weight verified)
+- `POST /api/v1/inventory/items` — **ADMIN-only** direct item grant (ordinary players receive `403` and acquire items via server-authoritative quest/dungeon/loot flows)
 - `DELETE /api/v1/inventory/items/{item_id}?quantity=` — Remove partial quantity or full stack
 - `POST /api/v1/inventory/items/{item_id}/split` — Split stack preserving stackability metadata
 - `POST /api/v1/inventory/items/merge` — Merge compatible stacks
@@ -96,8 +99,16 @@ Failure responses use the same envelope with `success: false`, `data: null`, and
 
 ### 3.7 Loot (`Loot`)
 - `POST /api/v1/loot/roll` — Trusted server-side loot table preview (no client-controlled odds/rewards)
-- `POST /api/v1/loot/claim` — Atomic, idempotent claim requiring `idempotency_key` (`409` on duplicate)
+- `POST /api/v1/loot/claim` — Atomic, DB-enforced idempotent claim backed by `loot_claims` (`UNIQUE(user_id, idempotency_key)`, returns `409` on duplicate)
 - `GET /api/v1/loot/history` — Paginated loot acquisition history
+
+---
+
+## 4. Database Migrations & Deployment Notes
+
+- **Alembic Baseline:** Run `alembic upgrade head` from `backend/` (revision `0001_initial_schema`, 44 tables including `loot_claims`).
+- **Scheduler:** Disabled by default (`ENABLE_SCHEDULER=false`) to prevent duplicate jobs across multi-worker API deployments. Enable on exactly one worker process.
+- **Security:** Production/staging startup fails fast if `JWT_SECRET_KEY` is missing, shorter than 32 characters, or matches a known default.
 
 ---
 

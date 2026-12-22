@@ -55,6 +55,12 @@ def test_quest_api_generate_and_lifecycle(client, db_session) -> None:
         .scalars()
         .first()
     )
+    existing_attrs = {
+        a.name
+        for a in db_session.execute(
+            select(HunterAttribute).where(HunterAttribute.profile_id == user.id)
+        ).scalars().all()
+    }
     for name in [
         "strength",
         "agility",
@@ -65,7 +71,8 @@ def test_quest_api_generate_and_lifecycle(client, db_session) -> None:
         "knowledge",
         "charisma",
     ]:
-        db_session.add(HunterAttribute(profile_id=user.id, name=name, current_value=10))
+        if name not in existing_attrs:
+            db_session.add(HunterAttribute(profile_id=user.id, name=name, current_value=10))
     db_session.commit()
 
     # 1. Trigger quest generation
@@ -146,6 +153,12 @@ def test_quest_api_pagination_and_filtering(client, db_session) -> None:
         .scalars()
         .first()
     )
+    existing_attrs = {
+        a.name
+        for a in db_session.execute(
+            select(HunterAttribute).where(HunterAttribute.profile_id == user.id)
+        ).scalars().all()
+    }
     for name in [
         "strength",
         "agility",
@@ -156,7 +169,8 @@ def test_quest_api_pagination_and_filtering(client, db_session) -> None:
         "knowledge",
         "charisma",
     ]:
-        db_session.add(HunterAttribute(profile_id=user.id, name=name, current_value=10))
+        if name not in existing_attrs:
+            db_session.add(HunterAttribute(profile_id=user.id, name=name, current_value=10))
     db_session.commit()
 
     t1 = QuestTemplate(
@@ -210,6 +224,12 @@ def test_quest_api_unauthorized_and_forbidden(client, db_session) -> None:
         .scalars()
         .first()
     )
+    existing_attrs = {
+        a.name
+        for a in db_session.execute(
+            select(HunterAttribute).where(HunterAttribute.profile_id == user1.id)
+        ).scalars().all()
+    }
     for name in [
         "strength",
         "agility",
@@ -220,9 +240,10 @@ def test_quest_api_unauthorized_and_forbidden(client, db_session) -> None:
         "knowledge",
         "charisma",
     ]:
-        db_session.add(
-            HunterAttribute(profile_id=user1.id, name=name, current_value=10)
-        )
+        if name not in existing_attrs:
+            db_session.add(
+                HunterAttribute(profile_id=user1.id, name=name, current_value=10)
+            )
     db_session.commit()
 
     gen_res = client.post("/api/v1/quests/generate", headers=headers_1)
@@ -246,6 +267,12 @@ def test_quest_api_invalid_transitions(client, db_session) -> None:
         .scalars()
         .first()
     )
+    existing_attrs = {
+        a.name
+        for a in db_session.execute(
+            select(HunterAttribute).where(HunterAttribute.profile_id == user.id)
+        ).scalars().all()
+    }
     for name in [
         "strength",
         "agility",
@@ -256,7 +283,8 @@ def test_quest_api_invalid_transitions(client, db_session) -> None:
         "knowledge",
         "charisma",
     ]:
-        db_session.add(HunterAttribute(profile_id=user.id, name=name, current_value=10))
+        if name not in existing_attrs:
+            db_session.add(HunterAttribute(profile_id=user.id, name=name, current_value=10))
     db_session.commit()
 
     gen_res = client.post("/api/v1/quests/generate", headers=headers)
@@ -289,6 +317,12 @@ def test_quest_api_sorting_and_date_filtering(client, db_session) -> None:
         .scalars()
         .first()
     )
+    existing_attrs = {
+        a.name
+        for a in db_session.execute(
+            select(HunterAttribute).where(HunterAttribute.profile_id == user.id)
+        ).scalars().all()
+    }
     for name in [
         "strength",
         "agility",
@@ -299,7 +333,8 @@ def test_quest_api_sorting_and_date_filtering(client, db_session) -> None:
         "knowledge",
         "charisma",
     ]:
-        db_session.add(HunterAttribute(profile_id=user.id, name=name, current_value=10))
+        if name not in existing_attrs:
+            db_session.add(HunterAttribute(profile_id=user.id, name=name, current_value=10))
     db_session.commit()
 
     _seed_quest_template(db_session)
@@ -422,6 +457,12 @@ def test_hunter_quest_repository_direct_calls(db_session) -> None:
     profile = Profile(user_id=user.id, level=1, streak=0, power_score=100)
     db_session.add(profile)
 
+    existing_attrs = {
+        a.name
+        for a in db_session.execute(
+            select(HunterAttribute).where(HunterAttribute.profile_id == user.id)
+        ).scalars().all()
+    }
     for name in [
         "strength",
         "agility",
@@ -432,7 +473,8 @@ def test_hunter_quest_repository_direct_calls(db_session) -> None:
         "knowledge",
         "charisma",
     ]:
-        db_session.add(HunterAttribute(profile_id=user.id, name=name, current_value=10))
+        if name not in existing_attrs:
+            db_session.add(HunterAttribute(profile_id=user.id, name=name, current_value=10))
     db_session.flush()
 
     # 2. Seed template
@@ -517,6 +559,12 @@ def test_quest_api_additional_edge_cases(client, db_session) -> None:
         .scalars()
         .first()
     )
+    existing_attrs = {
+        a.name
+        for a in db_session.execute(
+            select(HunterAttribute).where(HunterAttribute.profile_id == user.id)
+        ).scalars().all()
+    }
     for name in [
         "strength",
         "agility",
@@ -527,7 +575,8 @@ def test_quest_api_additional_edge_cases(client, db_session) -> None:
         "knowledge",
         "charisma",
     ]:
-        db_session.add(HunterAttribute(profile_id=user.id, name=name, current_value=10))
+        if name not in existing_attrs:
+            db_session.add(HunterAttribute(profile_id=user.id, name=name, current_value=10))
     db_session.commit()
 
     _seed_quest_template(db_session)

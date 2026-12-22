@@ -1,18 +1,33 @@
-"""Equipment & Inventory Service orchestrating loadouts, item usage, and stat bonus aggregation."""
+"""Equipment & Inventory Service orchestrating loadouts, swaps, item usage, and stat aggregation."""
 
 import logging
 import uuid
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from sqlalchemy import select
 
+from app.core.exceptions import (
+    ConflictException,
+    ForbiddenException,
+    NotFoundException,
+    ValidationException,
+)
 from app.core.unit_of_work import AbstractUnitOfWork
+from app.engines.durability_engine import DurabilityEngine
 from app.engines.equipment_engine import EquipmentEngine
-from app.models.equipment import ConsumableEffectType, EquipmentSlot
+from app.models.equipment import ConsumableEffectType, Equipment, EquipmentSlot, Loadout
 from app.models.user import HunterAttribute, InventoryItem, ItemType, Profile
 from app.policies.equipment_policy import EquipmentPolicy
 from app.repositories.equipment_repository import EquipmentRepository
-from app.schemas.equipment import ConsumableUsageResultSchema, EquippedItemSlotDetail, EquippedLoadoutResponse, InventoryItemSchema
+from app.schemas.equipment import (
+    ConsumableUsageResultSchema,
+    EquipmentStatsResponse,
+    EquippedItemSlotDetail,
+    EquippedLoadoutResponse,
+    InventoryItemSchema,
+    LoadoutResponse,
+    SwapEquipmentResponse,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,71 +45,267 @@ class EquipmentCommandService:
         self.engine = equipment_engine or EquipmentEngine()
         self.policy = equipment_policy or EquipmentPolicy()
 
+    def _get_owned_loadout(
+        self, uow: AbstractUnitOfWork, user_id: uuid.UUID, loadout_id: uuid.UUID
+    ) -> Loadout:
+        loadout = self.equipment_repository.get_loadout_by_id(uow, loadout_id)
+        if not loadout:
+            raise NotFoundException("Loadout not found.", code="LOADOUT_NOT_FOUND")
+        if loadout.user_id != user_id:
+            raise ForbiddenException(
+                "You do not have permission to access this loadout.", code="LOADOUT_ACCESS_DENIED"
+            )
+        return loadout
+
+    def _validate_required_attributes(
+        self, uow: AbstractUnitOfWork, user_id: uuid.UUID, item: InventoryItem
+    ) -> None:
+        props = item.properties or {}
+        req_attrs = props.get("required_attributes")
+        if not isinstance(req_attrs, dict) or not req_attrs:
+            return
+
+        stmt = select(HunterAttribute).where(HunterAttribute.profile_id == user_id)
+        attr_rows = uow.db.execute(stmt).scalars().all()
+        user_attrs = {row.name.lower(): row.current_value for row in attr_rows}
+
+        for stat_name, required_value in req_attrs.items():
+            if not isinstance(required_value, (int, float)):
+                continue
+            current_value = user_attrs.get(str(stat_name).lower(), 0)
+            if current_value < required_value:
+                raise ForbiddenException(
+                    f"Requires {stat_name} {int(required_value)} or higher to equip. Current: {current_value}.",
+                    code="INSUFFICIENT_ATTRIBUTE",
+                )
+
+    def _upsert_loadout_slot(
+        self,
+        uow: AbstractUnitOfWork,
+        user_id: uuid.UUID,
+        loadout_id: uuid.UUID,
+        slot: EquipmentSlot,
+        inventory_item_id: Optional[uuid.UUID],
+    ) -> None:
+        stmt = select(Equipment).where(
+            Equipment.user_id == user_id,
+            Equipment.loadout_id == loadout_id,
+            Equipment.slot == slot,
+        )
+        existing = uow.db.execute(stmt).scalars().first()
+        if existing:
+            existing.inventory_item_id = inventory_item_id
+            self.equipment_repository.save_equipment_slot(uow, existing)
+        else:
+            slot_row = Equipment(
+                user_id=user_id,
+                loadout_id=loadout_id,
+                slot=slot,
+                inventory_item_id=inventory_item_id,
+            )
+            self.equipment_repository.save_equipment_slot(uow, slot_row)
+
+    def _equip_item_internal(
+        self,
+        uow: AbstractUnitOfWork,
+        user_id: uuid.UUID,
+        item_id: uuid.UUID,
+        slot: EquipmentSlot,
+        loadout_id: Optional[uuid.UUID] = None,
+    ) -> Tuple[InventoryItem, Optional[InventoryItem]]:
+        profile = uow.db.get(Profile, user_id)
+        if not profile:
+            raise NotFoundException("Hunter profile not found.", code="PROFILE_NOT_FOUND")
+
+        if loadout_id is not None:
+            self._get_owned_loadout(uow, user_id, loadout_id)
+
+        item = self.equipment_repository.get_item_by_id(uow, item_id)
+        if not item:
+            raise NotFoundException("Inventory item not found.", code="ITEM_NOT_FOUND")
+        if item.user_id != user_id:
+            raise ForbiddenException(
+                "Inventory item does not belong to user.", code="FORBIDDEN"
+            )
+
+        # Validate rank/level eligibility via EquipmentPolicy
+        decision = self.policy.evaluate(context=profile, request=item)
+        if not decision.granted:
+            raise ForbiddenException(
+                decision.reason or "Hunter is not qualified to equip this item.",
+                code=decision.code or "EQUIPMENT_RESTRICTED",
+            )
+
+        # Validate attribute requirements if specified
+        self._validate_required_attributes(uow, user_id, item)
+
+        currently_in_slot = self.equipment_repository.get_equipped_item_in_slot(
+            uow, user_id, slot, loadout_id=loadout_id
+        )
+
+        # Delegate state transition to EquipmentEngine
+        result = self.engine.equip_item(
+            item=item,
+            target_slot=slot,
+            currently_equipped_in_slot=currently_in_slot,
+        )
+
+        if not result.success or not result.data:
+            raise ValidationException(
+                result.primary_error or "Failed to equip item.",
+                code=result.error_code or "INVALID_SLOT_TYPE",
+            )
+
+        payload = result.data
+        unequipped = payload.unequipped_item
+        if unequipped:
+            self.equipment_repository.save_inventory_item(uow, unequipped)
+
+        saved_item = self.equipment_repository.save_inventory_item(uow, payload.equipped_item)
+        if loadout_id is not None:
+            self._upsert_loadout_slot(uow, user_id, loadout_id, slot, saved_item.id)
+
+        uow.collect_events(result.events)
+        logger.info(f"Hunter {user_id} equipped item '{item.item_name}' into slot '{slot.value}'.")
+        return saved_item, unequipped
+
     def equip_item(
         self,
         uow: AbstractUnitOfWork,
         user_id: uuid.UUID,
         item_id: uuid.UUID,
         slot: EquipmentSlot,
+        loadout_id: Optional[uuid.UUID] = None,
     ) -> InventoryItem:
         """Equip an item into a slot, resolving swaps and verifying policy requirements."""
         with uow:
-            profile = uow.db.get(Profile, user_id)
-            if not profile:
-                raise ValueError("Hunter profile not found.")
-
-            item = self.equipment_repository.get_item_by_id(uow, item_id)
-            if not item or item.user_id != user_id:
-                raise ValueError("Inventory item not found or does not belong to user.")
-
-            # Validate eligibility via EquipmentPolicy
-            decision = self.policy.evaluate(context=profile, request=item)
-            if not decision.granted:
-                raise ValueError(decision.reason or "Hunter is not qualified to equip this item.")
-
-            currently_in_slot = self.equipment_repository.get_equipped_item_in_slot(uow, user_id, slot)
-
-            # Delegate state transition to EquipmentEngine
-            result = self.engine.equip_item(
-                item=item,
-                target_slot=slot,
-                currently_equipped_in_slot=currently_in_slot,
+            saved_item, _ = self._equip_item_internal(
+                uow=uow, user_id=user_id, item_id=item_id, slot=slot, loadout_id=loadout_id
             )
-
-            if not result.success or not result.data:
-                raise ValueError(result.primary_error or "Failed to equip item.")
-
-            payload = result.data
-            if payload.unequipped_item:
-                self.equipment_repository.save_inventory_item(uow, payload.unequipped_item)
-
-            saved_item = self.equipment_repository.save_inventory_item(uow, payload.equipped_item)
-            uow.collect_events(result.events)
-
-            logger.info(f"Hunter {user_id} equipped item '{item.item_name}' into slot '{slot.value}'.")
             return saved_item
+
+    def swap_equipment(
+        self,
+        uow: AbstractUnitOfWork,
+        user_id: uuid.UUID,
+        item_id: uuid.UUID,
+        slot: EquipmentSlot,
+        loadout_id: Optional[uuid.UUID] = None,
+    ) -> SwapEquipmentResponse:
+        """Atomically swap an item into a slot and return both items plus recalculated stats."""
+        with uow:
+            equipped_item, unequipped_item = self._equip_item_internal(
+                uow=uow, user_id=user_id, item_id=item_id, slot=slot, loadout_id=loadout_id
+            )
+            uow.flush()
+            equipped_items = self.equipment_repository.list_equipped_items(
+                uow, user_id, loadout_id=loadout_id
+            )
+            cumulative_stats = self.engine.calculate_cumulative_stats(equipped_items)
+            return SwapEquipmentResponse(
+                slot=slot,
+                equipped_item=InventoryItemSchema.model_validate(equipped_item),
+                unequipped_item=(
+                    InventoryItemSchema.model_validate(unequipped_item)
+                    if unequipped_item
+                    else None
+                ),
+                total_equipment_power=cumulative_stats.get("power", 0),
+                cumulative_stat_bonuses=cumulative_stats,
+            )
 
     def unequip_item(
         self,
         uow: AbstractUnitOfWork,
         user_id: uuid.UUID,
         slot: EquipmentSlot,
+        loadout_id: Optional[uuid.UUID] = None,
     ) -> InventoryItem:
         """Unequip an item from an assigned equipment slot."""
         with uow:
-            currently_in_slot = self.equipment_repository.get_equipped_item_in_slot(uow, user_id, slot)
+            if loadout_id is not None:
+                self._get_owned_loadout(uow, user_id, loadout_id)
+
+            currently_in_slot = self.equipment_repository.get_equipped_item_in_slot(
+                uow, user_id, slot, loadout_id=loadout_id
+            )
             if not currently_in_slot:
-                raise ValueError(f"No item currently equipped in slot '{slot.value}'.")
+                raise NotFoundException(
+                    f"No item currently equipped in slot '{slot.value}'.",
+                    code="SLOT_EMPTY",
+                )
 
             result = self.engine.unequip_item(currently_in_slot)
             if not result.success or not result.data:
-                raise ValueError(result.primary_error or "Failed to unequip item.")
+                raise ConflictException(
+                    result.primary_error or "Failed to unequip item.",
+                    code=result.error_code or "ITEM_NOT_EQUIPPED",
+                )
 
             saved_item = self.equipment_repository.save_inventory_item(uow, result.data)
-            uow.collect_events(result.events)
+            if loadout_id is not None:
+                self._upsert_loadout_slot(uow, user_id, loadout_id, slot, None)
 
+            uow.collect_events(result.events)
             logger.info(f"Hunter {user_id} unequipped item from slot '{slot.value}'.")
             return saved_item
+
+    def create_loadout(
+        self,
+        uow: AbstractUnitOfWork,
+        user_id: uuid.UUID,
+        name: str,
+        is_default: bool = False,
+    ) -> Loadout:
+        """Create a new named equipment loadout for a user."""
+        with uow:
+            existing_loadouts = self.equipment_repository.list_user_loadouts(uow, user_id)
+            should_be_default = is_default or len(existing_loadouts) == 0
+            if should_be_default:
+                for ld in existing_loadouts:
+                    if ld.is_default:
+                        ld.is_default = False
+                        self.equipment_repository.save_loadout(uow, ld)
+
+            loadout = Loadout(
+                user_id=user_id,
+                name=name,
+                is_default=should_be_default,
+            )
+            self.equipment_repository.save_loadout(uow, loadout)
+            uow.flush()
+            uow.refresh(loadout)
+            return loadout
+
+    def update_loadout(
+        self,
+        uow: AbstractUnitOfWork,
+        user_id: uuid.UUID,
+        loadout_id: uuid.UUID,
+        name: Optional[str] = None,
+        is_default: Optional[bool] = None,
+    ) -> Loadout:
+        """Update a named equipment loadout owned by the user."""
+        with uow:
+            loadout = self._get_owned_loadout(uow, user_id, loadout_id)
+
+            if name is not None:
+                loadout.name = name
+
+            if is_default is True:
+                existing_loadouts = self.equipment_repository.list_user_loadouts(uow, user_id)
+                for ld in existing_loadouts:
+                    if ld.id != loadout.id and ld.is_default:
+                        ld.is_default = False
+                        self.equipment_repository.save_loadout(uow, ld)
+                loadout.is_default = True
+            elif is_default is False:
+                loadout.is_default = False
+
+            self.equipment_repository.save_loadout(uow, loadout)
+            uow.flush()
+            uow.refresh(loadout)
+            return loadout
 
     def use_consumable(
         self,
@@ -104,16 +315,27 @@ class EquipmentCommandService:
         quantity: int = 1,
     ) -> ConsumableUsageResultSchema:
         """Process consumable potion or buff item usage."""
+        if quantity <= 0:
+            raise ValidationException("Quantity must be greater than zero.", code="INVALID_QUANTITY")
+
         with uow:
             item = self.equipment_repository.get_item_by_id(uow, item_id)
-            if not item or item.user_id != user_id:
-                raise ValueError("Consumable item not found in inventory.")
+            if not item:
+                raise NotFoundException("Consumable item not found in inventory.", code="ITEM_NOT_FOUND")
+            if item.user_id != user_id:
+                raise ForbiddenException("You do not have permission to use this item.", code="FORBIDDEN")
 
             if item.item_type != ItemType.CONSUMABLE:
-                raise ValueError(f"Item '{item.item_name}' is not a consumable.")
+                raise ValidationException(
+                    f"Item '{item.item_name}' is not a consumable.",
+                    code="INVALID_CONSUMABLE",
+                )
 
             if item.quantity < quantity:
-                raise ValueError(f"Insufficient quantity of '{item.item_name}'. Available: {item.quantity}.")
+                raise ConflictException(
+                    f"Insufficient quantity of '{item.item_name}'. Available: {item.quantity}.",
+                    code="INSUFFICIENT_QUANTITY",
+                )
 
             props = item.properties or {}
             effect_type_str = props.get("effect_type", ConsumableEffectType.STAT_BUFF.value)
@@ -124,9 +346,11 @@ class EquipmentCommandService:
                 effect_type = ConsumableEffectType.STAT_BUFF
 
             effect_amount = int(props.get("effect_amount", 10)) * quantity
+            item_name = item.item_name
 
             # Deduct quantity
             item.quantity -= quantity
+            remaining_quantity = max(0, item.quantity)
             if item.quantity <= 0:
                 uow.db.delete(item)
             else:
@@ -147,33 +371,33 @@ class EquipmentCommandService:
 
             return ConsumableUsageResultSchema(
                 hunter_id=user_id,
-                item_name=item.item_name,
+                item_name=item_name,
                 effect_type=effect_type,
                 amount=effect_amount,
-                remaining_quantity=max(0, item.quantity),
-                message=f"Successfully used {quantity}x '{item.item_name}'. Applied {effect_type.value} (+{effect_amount}).",
+                remaining_quantity=remaining_quantity,
+                message=(
+                    f"Successfully used {quantity}x '{item_name}'. "
+                    f"Applied {effect_type.value} (+{effect_amount})."
+                ),
             )
 
 
 class EquipmentQueryService:
-    """Service handling read queries for equipment loadouts and user inventory."""
+    """Service handling read queries for equipment loadouts, stats, and user inventory."""
 
     def __init__(
         self,
         equipment_repository: EquipmentRepository,
         equipment_engine: Optional[EquipmentEngine] = None,
+        durability_engine: Optional[DurabilityEngine] = None,
     ) -> None:
         self.equipment_repository = equipment_repository
         self.engine = equipment_engine or EquipmentEngine()
+        self.durability_engine = durability_engine or DurabilityEngine()
 
-    def get_equipped_loadout(
-        self, uow: AbstractUnitOfWork, user_id: uuid.UUID
-    ) -> EquippedLoadoutResponse:
-        """Retrieve all equipment slots and calculate cumulative stat bonuses."""
-        equipped_items = self.equipment_repository.list_equipped_items(uow, user_id)
-        slot_details: List[EquippedItemSlotDetail] = []
-
-        # Create mapping by slot
+    def _build_slot_details(
+        self, equipped_items: List[InventoryItem]
+    ) -> List[EquippedItemSlotDetail]:
         equipped_by_slot: Dict[str, InventoryItem] = {}
         for item in equipped_items:
             props = item.properties or {}
@@ -181,11 +405,28 @@ class EquipmentQueryService:
             if slot_name:
                 equipped_by_slot[slot_name] = item
 
+        slot_details: List[EquippedItemSlotDetail] = []
         for slot_enum in EquipmentSlot:
             item_in_slot = equipped_by_slot.get(slot_enum.value)
             item_schema = InventoryItemSchema.model_validate(item_in_slot) if item_in_slot else None
             slot_details.append(EquippedItemSlotDetail(slot=slot_enum, item=item_schema))
+        return slot_details
 
+    def get_equipped_loadout(
+        self, uow: AbstractUnitOfWork, user_id: uuid.UUID, loadout_id: Optional[uuid.UUID] = None
+    ) -> EquippedLoadoutResponse:
+        """Retrieve all equipment slots and calculate cumulative stat bonuses."""
+        if loadout_id is not None:
+            loadout = self.equipment_repository.get_loadout_by_id(uow, loadout_id)
+            if not loadout:
+                raise NotFoundException("Loadout not found.", code="LOADOUT_NOT_FOUND")
+            if loadout.user_id != user_id:
+                raise ForbiddenException("You do not have permission to access this loadout.", code="LOADOUT_ACCESS_DENIED")
+
+        equipped_items = self.equipment_repository.list_equipped_items(
+            uow, user_id, loadout_id=loadout_id
+        )
+        slot_details = self._build_slot_details(equipped_items)
         cumulative_stats = self.engine.calculate_cumulative_stats(equipped_items)
         total_power = cumulative_stats.get("power", 0)
 
@@ -194,6 +435,60 @@ class EquipmentQueryService:
             equipped_items=slot_details,
             cumulative_stat_bonuses=cumulative_stats,
             total_equipment_power=total_power,
+        )
+
+    def list_loadouts(
+        self, uow: AbstractUnitOfWork, user_id: uuid.UUID
+    ) -> List[LoadoutResponse]:
+        """List all named loadouts owned by the user with their equipped items."""
+        loadouts = self.equipment_repository.list_user_loadouts(uow, user_id)
+        responses: List[LoadoutResponse] = []
+        for ld in loadouts:
+            items = self.equipment_repository.list_equipped_items(uow, user_id, loadout_id=ld.id)
+            stats = self.engine.calculate_cumulative_stats(items)
+            responses.append(
+                LoadoutResponse(
+                    id=ld.id,
+                    user_id=ld.user_id,
+                    name=ld.name,
+                    is_default=ld.is_default,
+                    equipped_items=self._build_slot_details(items),
+                    total_equipment_power=stats.get("power", 0),
+                    created_at=ld.created_at,
+                    updated_at=ld.updated_at,
+                )
+            )
+        return responses
+
+    def get_equipment_stats(
+        self, uow: AbstractUnitOfWork, user_id: uuid.UUID, loadout_id: Optional[uuid.UUID] = None
+    ) -> EquipmentStatsResponse:
+        """Compute aggregate equipped power, stat bonuses, and durability penalties."""
+        equipped_items = self.equipment_repository.list_equipped_items(
+            uow, user_id, loadout_id=loadout_id
+        )
+        cumulative_stats = self.engine.calculate_cumulative_stats(equipped_items)
+        total_power = cumulative_stats.get("power", 0)
+
+        effective_power = 0
+        broken_count = 0
+        for item in equipped_items:
+            if item.current_durability <= 0:
+                broken_count += 1
+                multiplier = 0.0
+            elif item.max_durability > 0 and item.current_durability < (item.max_durability * 0.2):
+                multiplier = 0.5
+            else:
+                multiplier = 1.0
+            effective_power += int(round(item.power_bonus * multiplier))
+
+        return EquipmentStatsResponse(
+            hunter_id=user_id,
+            equipped_count=len(equipped_items),
+            total_equipment_power=total_power,
+            effective_equipment_power=effective_power,
+            broken_items_count=broken_count,
+            cumulative_stat_bonuses=cumulative_stats,
         )
 
     def list_user_inventory(

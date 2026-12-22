@@ -1,25 +1,32 @@
-"""Inventory Command Service handling all state mutation commands for hunter inventory."""
+"""Inventory Command Service handling all state mutation commands for hunter inventory and containers."""
 
 import logging
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
+from app.core.exceptions import (
+    ConflictException,
+    ForbiddenException,
+    NotFoundException,
+    ValidationException,
+)
 from app.core.unit_of_work import AbstractUnitOfWork
 from app.engines.durability_engine import DurabilityEngine
 from app.engines.inventory_engine import InventoryEngine
 from app.engines.stacking_engine import StackingEngine
 from app.models.inventory import InventoryContainer
-from app.models.item import BoundStatus, ItemCategory
+from app.models.item import BoundStatus, ContainerType, ContainerVisibility, ItemCategory
 from app.models.user import InventoryItem, ItemType
 from app.policies.inventory_capacity_policy import InventoryCapacityPolicy
 from app.policies.weight_limit_policy import WeightLimitPolicy
+from app.repositories.container_repository import ContainerRepository, SQLAlchemyContainerRepository
 from app.repositories.inventory_repository import SQLAlchemyInventoryRepository
 
 logger = logging.getLogger(__name__)
 
 
 class InventoryCommandService:
-    """CQRS Command Service executing inventory items creation, removals, merges, and state updates."""
+    """CQRS Command Service executing inventory item and container mutations."""
 
     def __init__(
         self,
@@ -28,6 +35,7 @@ class InventoryCommandService:
         durability_engine: Optional[DurabilityEngine] = None,
         capacity_policy: Optional[InventoryCapacityPolicy] = None,
         weight_policy: Optional[WeightLimitPolicy] = None,
+        container_repository: Optional[ContainerRepository] = None,
     ) -> None:
         self.inventory_engine = inventory_engine or InventoryEngine()
         self.stacking_engine = stacking_engine or StackingEngine()
@@ -35,6 +43,29 @@ class InventoryCommandService:
         self.capacity_policy = capacity_policy or InventoryCapacityPolicy()
         self.weight_policy = weight_policy or WeightLimitPolicy()
         self.repository = SQLAlchemyInventoryRepository()
+        self.container_repository = container_repository or SQLAlchemyContainerRepository()
+
+    def _get_owned_item(
+        self, uow: AbstractUnitOfWork, user_id: uuid.UUID, item_id: uuid.UUID
+    ) -> InventoryItem:
+        item = self.repository.get_by_id(uow, item_id)
+        if not item:
+            raise NotFoundException("Item not found in inventory.", code="ITEM_NOT_FOUND")
+        if item.user_id != user_id:
+            raise ForbiddenException("You do not have permission to access this item.", code="FORBIDDEN")
+        return item
+
+    def _get_owned_container(
+        self, uow: AbstractUnitOfWork, user_id: uuid.UUID, container_id: uuid.UUID
+    ) -> InventoryContainer:
+        container = self.container_repository.get_by_id(uow, container_id)
+        if not container:
+            raise NotFoundException("Container not found.", code="CONTAINER_NOT_FOUND")
+        if container.owner_id != user_id:
+            raise ForbiddenException(
+                "You do not have permission to access this container.", code="CONTAINER_ACCESS_DENIED"
+            )
+        return container
 
     def add_item(
         self,
@@ -51,24 +82,42 @@ class InventoryCommandService:
         properties: Optional[Dict[str, Any]] = None,
         container_id: Optional[uuid.UUID] = None,
     ) -> InventoryItem:
-        """Add a new item to user's inventory with capacity and weight checks."""
+        """Add a new item to user's inventory with ownership, capacity, and weight checks."""
+        if quantity <= 0:
+            raise ValidationException("Quantity must be greater than zero.", code="INVALID_QUANTITY")
+        if weight < 0:
+            raise ValidationException("Weight cannot be negative.", code="INVALID_WEIGHT")
+
         with uow:
             items = self.repository.list_user_inventory(uow, user_id)
 
-            # Check capacity if container specified
+            container: Optional[InventoryContainer] = None
             if container_id:
-                container = uow.db.get(InventoryContainer, container_id)
-                if container:
-                    cap_decision = self.capacity_policy.evaluate(container, request=1)
-                    if not cap_decision.granted:
-                        raise ValueError(cap_decision.reason)
+                container = self._get_owned_container(uow, user_id, container_id)
+                cap_decision = self.capacity_policy.evaluate(container, request=1)
+                if not cap_decision.granted:
+                    raise ConflictException(
+                        cap_decision.reason or "Container is full.",
+                        code=cap_decision.code or "CONTAINER_FULL",
+                    )
 
-                    wt_decision = self.weight_policy.evaluate(container, request=weight * quantity)
-                    if not wt_decision.granted:
-                        raise ValueError(wt_decision.reason)
+                wt_decision = self.weight_policy.evaluate(container, request=weight * quantity)
+                if not wt_decision.granted:
+                    raise ConflictException(
+                        wt_decision.reason or "Weight capacity exceeded.",
+                        code=wt_decision.code or "WEIGHT_CAPACITY_EXCEEDED",
+                    )
 
-            auto_stackable = is_stackable or category in [ItemCategory.CONSUMABLE, ItemCategory.MATERIAL, ItemCategory.QUEST_ITEM] or item_type == ItemType.KEY
-            max_stack = properties.get("max_stack_size", 99 if auto_stackable else 1) if properties else (99 if auto_stackable else 1)
+            auto_stackable = (
+                is_stackable
+                or category in [ItemCategory.CONSUMABLE, ItemCategory.MATERIAL, ItemCategory.QUEST_ITEM]
+                or item_type == ItemType.KEY
+            )
+            max_stack = (
+                int(properties.get("max_stack_size", 99 if auto_stackable else 1))
+                if properties
+                else (99 if auto_stackable else 1)
+            )
 
             new_item = InventoryItem(
                 user_id=user_id,
@@ -81,17 +130,25 @@ class InventoryCommandService:
                 weight=weight,
                 power_bonus=power_bonus,
                 is_stackable=auto_stackable,
-                max_stack_size=max_stack,
-                properties=properties or {},
+                max_stack_size=max(1, max_stack),
+                properties=dict(properties or {}),
                 bound_status=BoundStatus.UNBOUND,
             )
 
             res = self.inventory_engine.add_item_to_inventory(items, new_item, capacity=100)
             if not res.success or res.data is None:
-                raise ValueError(res.primary_error or "Failed to add item to inventory.")
+                raise ConflictException(
+                    res.primary_error or "Failed to add item to inventory.",
+                    code=res.error_code or "INVENTORY_FULL",
+                )
+
+            if container:
+                container.current_weight = round(container.current_weight + (weight * quantity), 2)
+                self.container_repository.save(uow, container)
 
             self.repository.save(uow, new_item)
-            uow.commit()
+            uow.flush()
+            uow.refresh(new_item)
             return new_item
 
     def remove_item(
@@ -99,24 +156,36 @@ class InventoryCommandService:
         uow: AbstractUnitOfWork,
         user_id: uuid.UUID,
         item_id: uuid.UUID,
-        quantity: int = 1,
+        quantity: Optional[int] = 1,
     ) -> InventoryItem:
         """Remove or decrement item quantity from user inventory."""
         with uow:
-            item = self.repository.get_by_id(uow, item_id)
-            if not item or item.user_id != user_id:
-                raise ValueError("Item not found in user inventory.")
+            item = self._get_owned_item(uow, user_id, item_id)
+            qty_to_remove = item.quantity if quantity is None else quantity
 
-            res = self.inventory_engine.remove_item_quantity(item, quantity)
+            res = self.inventory_engine.remove_item_quantity(item, qty_to_remove)
             if not res.success or res.data is None:
-                raise ValueError(res.primary_error or "Failed to remove item quantity.")
+                if res.error_code == "ITEM_LOCKED":
+                    raise ConflictException(res.primary_error or "Item is locked.", code="ITEM_LOCKED")
+                raise ValidationException(
+                    res.primary_error or "Failed to remove item quantity.",
+                    code=res.error_code or "INVALID_QUANTITY",
+                )
+
+            if item.container_id:
+                container = self.container_repository.get_by_id(uow, item.container_id)
+                if container:
+                    container.current_weight = max(
+                        0.0, round(container.current_weight - (item.weight * qty_to_remove), 2)
+                    )
+                    self.container_repository.save(uow, container)
 
             if item.quantity <= 0:
                 self.repository.delete(uow, item_id)
             else:
                 self.repository.save(uow, item)
 
-            uow.commit()
+            uow.flush()
             return item
 
     def merge_stacks(
@@ -127,16 +196,22 @@ class InventoryCommandService:
         target_item_id: uuid.UUID,
     ) -> InventoryItem:
         """Merge quantity from source stack into target stack."""
-        with uow:
-            source = self.repository.get_by_id(uow, source_item_id)
-            target = self.repository.get_by_id(uow, target_item_id)
+        if source_item_id == target_item_id:
+            raise ValidationException("Cannot merge an item stack with itself.", code="SAME_ITEM_MERGE")
 
-            if not source or source.user_id != user_id or not target or target.user_id != user_id:
-                raise ValueError("Source or target item not found in user inventory.")
+        with uow:
+            source = self._get_owned_item(uow, user_id, source_item_id)
+            target = self._get_owned_item(uow, user_id, target_item_id)
+
+            if source.is_locked or target.is_locked:
+                raise ConflictException("Locked items cannot be merged.", code="ITEM_LOCKED")
 
             res = self.stacking_engine.merge_stacks(source, target)
             if not res.success or res.data is None:
-                raise ValueError(res.primary_error or "Cannot merge item stacks.")
+                raise ConflictException(
+                    res.primary_error or "Cannot merge item stacks.",
+                    code=res.error_code or "CANNOT_STACK",
+                )
 
             if source.quantity <= 0:
                 self.repository.delete(uow, source_item_id)
@@ -144,7 +219,7 @@ class InventoryCommandService:
                 self.repository.save(uow, source)
 
             self.repository.save(uow, target)
-            uow.commit()
+            uow.flush()
             return target
 
     def split_stack(
@@ -153,20 +228,25 @@ class InventoryCommandService:
         user_id: uuid.UUID,
         source_item_id: uuid.UUID,
         split_quantity: int,
-    ) -> InventoryItem:
-        """Split a stack into a new inventory item."""
+    ) -> Tuple[InventoryItem, InventoryItem]:
+        """Split a stack into a new inventory item while preserving stacking metadata."""
         with uow:
-            source = self.repository.get_by_id(uow, source_item_id)
-            if not source or source.user_id != user_id:
-                raise ValueError("Source item not found in user inventory.")
+            source = self._get_owned_item(uow, user_id, source_item_id)
+
+            if source.is_locked:
+                raise ConflictException("Locked items cannot be split.", code="ITEM_LOCKED")
 
             res = self.stacking_engine.split_stack(source, split_quantity)
             if not res.success or res.data is None:
-                raise ValueError(res.primary_error or "Cannot split stack.")
+                raise ValidationException(
+                    res.primary_error or "Cannot split stack.",
+                    code=res.error_code or "INVALID_SPLIT",
+                )
 
             new_item = InventoryItem(
                 user_id=user_id,
                 container_id=source.container_id,
+                template_id=source.template_id,
                 item_name=source.item_name,
                 item_type=source.item_type,
                 category=source.category,
@@ -174,29 +254,42 @@ class InventoryCommandService:
                 rarity=source.rarity,
                 weight=source.weight,
                 power_bonus=source.power_bonus,
-                properties=dict(source.properties),
+                is_stackable=source.is_stackable,
+                max_stack_size=source.max_stack_size,
+                bound_status=source.bound_status,
+                tradeable=source.tradeable,
+                destroyable=source.destroyable,
+                droppable=source.droppable,
+                sellable=source.sellable,
+                current_durability=source.current_durability,
+                max_durability=source.max_durability,
+                properties=dict(source.properties or {}),
+                acquired_source=source.acquired_source,
             )
 
             items = self.repository.list_user_inventory(uow, user_id)
-            self.inventory_engine.add_item_to_inventory(items, new_item)
+            add_res = self.inventory_engine.add_item_to_inventory(items, new_item, capacity=100)
+            if not add_res.success:
+                raise ConflictException(
+                    add_res.primary_error or "Inventory is full.",
+                    code=add_res.error_code or "INVENTORY_FULL",
+                )
 
             self.repository.save(uow, source)
             self.repository.save(uow, new_item)
-            uow.commit()
-            return new_item
+            uow.flush()
+            uow.refresh(new_item)
+            return source, new_item
 
     def toggle_favorite(
         self, uow: AbstractUnitOfWork, user_id: uuid.UUID, item_id: uuid.UUID
     ) -> bool:
         """Toggle favorite flag on item."""
         with uow:
-            item = self.repository.get_by_id(uow, item_id)
-            if not item or item.user_id != user_id:
-                raise ValueError("Item not found in user inventory.")
-
+            item = self._get_owned_item(uow, user_id, item_id)
             res = self.inventory_engine.toggle_favorite(item)
             self.repository.save(uow, item)
-            uow.commit()
+            uow.flush()
             return res.data if res.data is not None else False
 
     def toggle_lock(
@@ -204,13 +297,10 @@ class InventoryCommandService:
     ) -> bool:
         """Toggle lock flag on item."""
         with uow:
-            item = self.repository.get_by_id(uow, item_id)
-            if not item or item.user_id != user_id:
-                raise ValueError("Item not found in user inventory.")
-
+            item = self._get_owned_item(uow, user_id, item_id)
             res = self.inventory_engine.toggle_lock(item)
             self.repository.save(uow, item)
-            uow.commit()
+            uow.flush()
             return res.data if res.data is not None else False
 
     def repair_item(
@@ -219,17 +309,105 @@ class InventoryCommandService:
         user_id: uuid.UUID,
         item_id: uuid.UUID,
         cost_paid: int,
-    ) -> InventoryItem:
-        """Repair item durability using paid gold."""
+    ) -> Tuple[InventoryItem, int]:
+        """Repair item durability using paid gold after validating current durability state."""
         with uow:
-            item = self.repository.get_by_id(uow, item_id)
-            if not item or item.user_id != user_id:
-                raise ValueError("Item not found in user inventory.")
+            item = self._get_owned_item(uow, user_id, item_id)
 
+            if item.current_durability >= item.max_durability:
+                raise ConflictException(
+                    f"Item '{item.item_name}' is already at full durability.",
+                    code="ITEM_FULL_DURABILITY",
+                )
+
+            previous_durability = item.current_durability
             res = self.durability_engine.repair_item(item, cost_paid=cost_paid)
             if not res.success or res.data is None:
-                raise ValueError(res.primary_error or "Failed to repair item.")
+                raise ValidationException(
+                    res.primary_error or "Failed to repair item.",
+                    code=res.error_code or "INSUFFICIENT_GOLD",
+                )
 
             self.repository.save(uow, item)
-            uow.commit()
-            return item
+            uow.flush()
+            return item, max(0, item.max_durability - previous_durability)
+
+    def create_container(
+        self,
+        uow: AbstractUnitOfWork,
+        user_id: uuid.UUID,
+        name: str,
+        container_type: ContainerType = ContainerType.VAULT,
+        visibility: ContainerVisibility = ContainerVisibility.PRIVATE,
+        slot_capacity: int = 50,
+        weight_capacity: float = 100.0,
+    ) -> InventoryContainer:
+        """Create a new player-owned inventory container."""
+        with uow:
+            container = InventoryContainer(
+                owner_id=user_id,
+                name=name,
+                container_type=container_type,
+                visibility=visibility,
+                slot_capacity=slot_capacity,
+                item_capacity=slot_capacity,
+                weight_capacity=weight_capacity,
+                max_weight=weight_capacity,
+                current_weight=0.0,
+            )
+            self.container_repository.save(uow, container)
+            uow.flush()
+            uow.refresh(container)
+            return container
+
+    def move_item_to_container(
+        self,
+        uow: AbstractUnitOfWork,
+        user_id: uuid.UUID,
+        item_id: uuid.UUID,
+        target_container_id: uuid.UUID,
+    ) -> Tuple[InventoryItem, Optional[uuid.UUID]]:
+        """Atomically move an owned item into an owned target container with policy checks."""
+        with uow:
+            item = self._get_owned_item(uow, user_id, item_id)
+            target = self._get_owned_container(uow, user_id, target_container_id)
+
+            if item.is_locked:
+                raise ConflictException("Locked items cannot be moved.", code="ITEM_LOCKED")
+            if item.is_equipped:
+                raise ConflictException("Equipped items must be unequipped before moving.", code="ITEM_EQUIPPED")
+
+            source_container_id = item.container_id
+            if source_container_id == target_container_id:
+                raise ConflictException("Item is already in the target container.", code="ALREADY_IN_CONTAINER")
+
+            cap_decision = self.capacity_policy.evaluate(target, request=1)
+            if not cap_decision.granted:
+                raise ConflictException(
+                    cap_decision.reason or "Target container is full.",
+                    code=cap_decision.code or "CONTAINER_FULL",
+                )
+
+            item_total_weight = round(item.weight * item.quantity, 2)
+            wt_decision = self.weight_policy.evaluate(target, request=item_total_weight)
+            if not wt_decision.granted:
+                raise ConflictException(
+                    wt_decision.reason or "Target container weight limit exceeded.",
+                    code=wt_decision.code or "WEIGHT_CAPACITY_EXCEEDED",
+                )
+
+            if source_container_id:
+                source_container = self.container_repository.get_by_id(uow, source_container_id)
+                if source_container:
+                    source_container.current_weight = max(
+                        0.0, round(source_container.current_weight - item_total_weight, 2)
+                    )
+                    self.container_repository.save(uow, source_container)
+
+            target.current_weight = round(target.current_weight + item_total_weight, 2)
+            self.container_repository.save(uow, target)
+
+            item.container_id = target.id
+            self.repository.save(uow, item)
+            uow.flush()
+            return item, source_container_id

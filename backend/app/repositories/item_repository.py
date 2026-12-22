@@ -5,10 +5,10 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.unit_of_work import AbstractUnitOfWork
-from app.models.equipment import ItemTemplate, Rarity, EquipmentSlot, HunterRank
+from app.models.equipment import EquipmentSlot, HunterRank, ItemTemplate, Rarity
 from app.models.item import ItemCategory
 
 
@@ -31,9 +31,22 @@ class ItemRepository(ABC):
         rarity: Optional[Rarity] = None,
         slot: Optional[EquipmentSlot] = None,
         rank_requirement: Optional[HunterRank] = None,
+        search: Optional[str] = None,
         limit: int = 100,
         offset: int = 0,
     ) -> List[ItemTemplate]:
+        pass
+
+    @abstractmethod
+    def count_templates(
+        self,
+        uow: AbstractUnitOfWork,
+        category: Optional[ItemCategory] = None,
+        rarity: Optional[Rarity] = None,
+        slot: Optional[EquipmentSlot] = None,
+        rank_requirement: Optional[HunterRank] = None,
+        search: Optional[str] = None,
+    ) -> int:
         pass
 
     @abstractmethod
@@ -62,18 +75,16 @@ class SQLAlchemyItemRepository(ItemRepository):
         )
         return uow.db.execute(stmt).scalars().first()
 
-    def list_templates(
+    def _apply_filters(
         self,
-        uow: AbstractUnitOfWork,
+        stmt,
         category: Optional[ItemCategory] = None,
         rarity: Optional[Rarity] = None,
         slot: Optional[EquipmentSlot] = None,
         rank_requirement: Optional[HunterRank] = None,
-        limit: int = 100,
-        offset: int = 0,
-    ) -> List[ItemTemplate]:
-        stmt = select(ItemTemplate).where(ItemTemplate.deleted_at.is_(None))
-
+        search: Optional[str] = None,
+    ):
+        stmt = stmt.where(ItemTemplate.deleted_at.is_(None))
         if category:
             stmt = stmt.where(ItemTemplate.category == category)
         if rarity:
@@ -82,9 +93,50 @@ class SQLAlchemyItemRepository(ItemRepository):
             stmt = stmt.where(ItemTemplate.slot == slot)
         if rank_requirement:
             stmt = stmt.where(ItemTemplate.rank_requirement == rank_requirement)
+        if search:
+            stmt = stmt.where(ItemTemplate.name.ilike(f"%{search}%"))
+        return stmt
 
+    def list_templates(
+        self,
+        uow: AbstractUnitOfWork,
+        category: Optional[ItemCategory] = None,
+        rarity: Optional[Rarity] = None,
+        slot: Optional[EquipmentSlot] = None,
+        rank_requirement: Optional[HunterRank] = None,
+        search: Optional[str] = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> List[ItemTemplate]:
+        stmt = self._apply_filters(
+            select(ItemTemplate),
+            category=category,
+            rarity=rarity,
+            slot=slot,
+            rank_requirement=rank_requirement,
+            search=search,
+        )
         stmt = stmt.order_by(ItemTemplate.name.asc()).limit(limit).offset(offset)
         return list(uow.db.execute(stmt).scalars().all())
+
+    def count_templates(
+        self,
+        uow: AbstractUnitOfWork,
+        category: Optional[ItemCategory] = None,
+        rarity: Optional[Rarity] = None,
+        slot: Optional[EquipmentSlot] = None,
+        rank_requirement: Optional[HunterRank] = None,
+        search: Optional[str] = None,
+    ) -> int:
+        stmt = self._apply_filters(
+            select(func.count(ItemTemplate.id)),
+            category=category,
+            rarity=rarity,
+            slot=slot,
+            rank_requirement=rank_requirement,
+            search=search,
+        )
+        return int(uow.db.execute(stmt).scalar() or 0)
 
     def save(self, uow: AbstractUnitOfWork, template: ItemTemplate) -> ItemTemplate:
         uow.db.add(template)

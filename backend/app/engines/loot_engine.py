@@ -51,11 +51,9 @@ class LootEngine:
         rng_seed: Optional[int] = None,
         context: Optional[LootContext] = None,
     ) -> EngineResult[List[LootDropResultItem]]:
-        """Roll items from a loot table applying streak, luck, and difficulty multipliers."""
-        if rng_seed is not None:
-            random.seed(rng_seed)
-        elif context and context.rng_seed is not None:
-            random.seed(context.rng_seed)
+        """Roll items from a loot table using an isolated Random instance (thread-safe)."""
+        effective_seed = rng_seed if rng_seed is not None else (context.rng_seed if context else None)
+        rng = random.Random(effective_seed)
 
         streak_mult = context.streak_multiplier if context else streak_multiplier
         luck_mod = context.luck_modifier if context else luck_modifier
@@ -65,11 +63,14 @@ class LootEngine:
 
         for rule in loot_table.drop_rules:
             adjusted_chance = min(1.0, rule.drop_chance * streak_mult * luck_mod * diff_mult)
-            roll = random.random()
+            roll = rng.random()
 
             if roll <= adjusted_chance:
-                qty = random.randint(rule.min_quantity, rule.max_quantity)
-                affixes = self.generate_procedural_affixes(rule.item_template.rarity if rule.item_template else Rarity.COMMON)
+                qty = rng.randint(rule.min_quantity, rule.max_quantity)
+                affixes = self.generate_procedural_affixes(
+                    rule.item_template.rarity if rule.item_template else Rarity.COMMON,
+                    rng=rng,
+                )
                 dropped.append(
                     LootDropResultItem(
                         rule=rule,
@@ -82,7 +83,10 @@ class LootEngine:
         return EngineResult.ok(data=dropped)
 
     def generate_procedural_affixes(
-        self, rarity: Rarity, stat_pool: Optional[List[str]] = None
+        self,
+        rarity: Rarity,
+        stat_pool: Optional[List[str]] = None,
+        rng: Optional[random.Random] = None,
     ) -> List[Dict[str, Any]]:
         """Generate procedural stat affixes based on item rarity tier."""
         affix_counts = {
@@ -97,16 +101,17 @@ class LootEngine:
         if count == 0:
             return []
 
+        local_rng = rng or random.Random()
         available_stats = stat_pool or [
             "strength", "agility", "vitality", "intelligence",
             "critical_chance", "critical_damage", "attack_speed",
         ]
 
         affixes: List[Dict[str, Any]] = []
-        selected_stats = random.sample(available_stats, min(count, len(available_stats)))
+        selected_stats = local_rng.sample(available_stats, min(count, len(available_stats)))
         for stat in selected_stats:
             min_v, max_v = (5.0, 25.0) if "chance" not in stat and "speed" not in stat else (0.01, 0.05)
-            rolled = round(random.uniform(min_v, max_v), 2)
+            rolled = round(local_rng.uniform(min_v, max_v), 2)
             affixes.append({
                 "affix_type": f"{stat.upper()}_BOOST",
                 "stat_name": stat,

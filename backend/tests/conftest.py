@@ -47,4 +47,6 @@ def fixture_client(db_session):
 @pytest.fixture(autouse=True)
 def clean_rate_limits():
     from app.core.rate_limit import reset_rate_limits
+    from app.core.security import reset_revoked_tokens
     reset_rate_limits()
+    reset_revoked_tokens()

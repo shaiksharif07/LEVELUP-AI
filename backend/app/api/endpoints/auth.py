@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Header, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
@@ -91,13 +91,33 @@ def refresh(
 )
 def logout(
     request_data: RefreshRequest,
+    authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
     auth_service: AuthService = Depends(get_auth_service),
 ) -> None:
     """
-    Revokes the provided refresh token to invalidate the user session.
+    Revokes the provided refresh token to invalidate the user session, and
+    revokes the caller's access token JTI when provided via Authorization header.
     """
     auth_service.logout(db, request_data.refresh_token)
+    if authorization and authorization.lower().startswith("bearer "):
+        raw_access = authorization.split(" ", 1)[1].strip()
+        try:
+            from jose import jwt as jose_jwt
+            from app.core.config import settings as app_settings
+            from app.core.security import revoke_access_token_jti
+
+            payload = jose_jwt.decode(
+                raw_access,
+                app_settings.JWT_SECRET_KEY,
+                algorithms=[app_settings.JWT_ALGORITHM],
+            )
+            jti = payload.get("jti")
+            exp = payload.get("exp")
+            if jti and exp:
+                revoke_access_token_jti(str(jti), float(exp))
+        except Exception:
+            pass
 
 
 @router.post(

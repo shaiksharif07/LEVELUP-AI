@@ -27,12 +27,25 @@ async def lifespan(app: FastAPI):
     # Fail fast on insecure secrets outside dev/test environments
     settings.validate_security_settings()
     logging.info("Starting up LEVELUP AI backend application...")
-    
+
     # Register event bus subscribers
     from app.core.events.subscribers import register_all_subscribers
     register_all_subscribers()
-    
+
+    # Start APScheduler only when explicitly enabled (prevents duplicate jobs across workers)
+    scheduler_bootstrap = None
+    if settings.ENABLE_SCHEDULER:
+        from app.scheduler.bootstrap import SchedulerBootstrap
+        scheduler_bootstrap = SchedulerBootstrap()
+        scheduler_bootstrap.bootstrap()
+        app.state.scheduler = scheduler_bootstrap.scheduler
+        logging.info("Background scheduler started (ENABLE_SCHEDULER=true).")
+
     yield
+
+    if scheduler_bootstrap is not None:
+        scheduler_bootstrap.shutdown()
+        logging.info("Background scheduler stopped.")
     logging.info("Shutting down LEVELUP AI backend application...")
 
 

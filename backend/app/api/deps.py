@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.exceptions import AuthenticationException, ForbiddenException
+from app.core.security import is_access_token_revoked
 from app.models.user import User, UserRole
 from app.repositories.auth_repository import UserRepository, SecurityRepository
 
@@ -48,11 +49,15 @@ async def get_current_user(
         )
         user_id_str: str | None = payload.get("sub")
         token_type: str | None = payload.get("type")
-        
+        jti: str | None = payload.get("jti")
+
         # Guard against using refresh token or password reset token as access token
         if user_id_str is None or token_type != "access":
             raise AuthenticationException("Could not validate credentials.")
-            
+
+        if jti and is_access_token_revoked(jti):
+            raise AuthenticationException("Token has been revoked.")
+
         user_id = uuid.UUID(user_id_str)
     except (JWTError, ValueError):
         raise AuthenticationException("Could not validate credentials.")

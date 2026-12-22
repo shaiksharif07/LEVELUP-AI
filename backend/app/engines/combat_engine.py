@@ -89,12 +89,11 @@ class CombatEngine:
         target_hp: int = 100,
         rng_seed: Optional[int] = None,
     ) -> EngineResult[CombatRoundResult]:
-        """Execute a single combat round with hit chance, evasion, critical rolls, and damage calculation."""
-        if rng_seed is not None:
-            random.seed(rng_seed)
+        """Execute a single combat round using an isolated Random instance (thread-safe)."""
+        rng = random.Random(rng_seed)
 
         hit_chance = CombatCalculator.calculate_hit_chance(attacker, defender)
-        hit_roll = random.random()
+        hit_roll = rng.random()
 
         if hit_roll > hit_chance:
             # Attack missed or was evaded
@@ -112,7 +111,7 @@ class CombatEngine:
             return EngineResult.ok(data=result)
 
         # Hit connected - check for critical strike
-        crit_roll = random.random()
+        crit_roll = rng.random()
         is_crit = crit_roll <= attacker.critical_chance
 
         if attack_type == "magical":

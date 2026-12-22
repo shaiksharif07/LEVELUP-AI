@@ -251,10 +251,24 @@ def test_password_reset_workflow(client, db_session) -> None:
     }
     client.post("/api/v1/auth/register", json=register_payload)
 
-    # Forgot password request
+    # Forgot password request must NEVER expose raw reset token in HTTP response (DEF-01)
     forgot_res = client.post("/api/v1/auth/forgot-password", json={"email": "reset@levelup.ai"})
     assert forgot_res.status_code == status.HTTP_200_OK
-    token = forgot_res.json()["reset_token_stub"]
+    forgot_body = forgot_res.json()
+    assert "reset_token_stub" not in forgot_body
+    assert "token" not in forgot_body
+
+    # Non-existent email returns identical generic response (prevents enumeration)
+    unknown_res = client.post("/api/v1/auth/forgot-password", json={"email": "nobody@levelup.ai"})
+    assert unknown_res.status_code == status.HTTP_200_OK
+    assert unknown_res.json() == forgot_body
+
+    # Exercise reset workflow via internal service token generation (simulating email delivery)
+    from app.repositories.auth_repository import SecurityRepository, UserRepository
+    from app.services.auth_service import AuthService
+
+    auth_svc = AuthService(UserRepository(), SecurityRepository())
+    token = auth_svc.request_password_reset(db_session, "reset@levelup.ai")
     assert token is not None
 
     # Reset password with correct token

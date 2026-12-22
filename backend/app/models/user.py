@@ -297,7 +297,7 @@ class InventoryItem(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
     container_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("inventory_containers.id", ondelete="CASCADE"), nullable=True
+        UUID(as_uuid=True), ForeignKey("inventory_containers.id", ondelete="SET NULL"), nullable=True
     )
     template_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("item_templates.id", ondelete="SET NULL"), nullable=True

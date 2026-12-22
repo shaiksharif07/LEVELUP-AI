@@ -137,14 +137,14 @@ def forgot_password(
     auth_service: AuthService = Depends(get_auth_service),
 ) -> dict:
     """
-    Accepts user email, and generates a database-backed reset token (returned as reset_token_stub).
+    Generates and hashes a password reset token for the account if it exists.
+    Never exposes raw reset tokens in HTTP responses. Outbound email delivery
+    is not yet integrated in this environment.
     """
-    token = auth_service.request_password_reset(db, request_data.email)
-    # Return verification stub token in API payload for automated unit testing and recruiter visibility
+    auth_service.request_password_reset(db, request_data.email)
     return {
         "status": "success",
-        "message": "Password reset instructions have been sent to your email.",
-        "reset_token_stub": token,
+        "message": "If an account with that email exists, password reset instructions have been processed.",
     }
 
 

@@ -45,6 +45,10 @@ class ProgressionService:
         source: str = "quest_completion",
     ) -> HunterProgressionUpdatePayload:
         """Execute end-to-end progression loop: grant XP -> Level Up -> update stats/power score -> persist."""
+        if xp_gained < 0:
+            raise ValueError("xp_gained cannot be negative.")
+        if gold_gained < 0:
+            raise ValueError("gold_gained cannot be negative.")
         with uow:
             # 1. Process XP & Level Progression
             level_payload = self.level_service.grant_xp(

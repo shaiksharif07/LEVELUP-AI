@@ -1,13 +1,14 @@
 """FastAPI endpoints for Hunter Progression pipeline and live derived stats."""
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db
+from app.api.deps import RequireRole, get_current_user, get_db
+from app.core.exceptions import AppException
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
 from app.engines.stat_calculation_engine import CalculatedStats, StatCalculationEngine
-from app.models.user import User
+from app.models.user import User, UserRole
 
 from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
 from app.repositories.hunter_attribute_repository import SQLAlchemyHunterAttributeRepository
@@ -19,18 +20,20 @@ router = APIRouter()
 
 
 class ProcessProgressionRequest(BaseModel):
-    xp_gained: int
-    gold_gained: int = 0
-    source: str = "dungeon_clear"
+    model_config = ConfigDict(extra="forbid")
+
+    xp_gained: int = Field(..., ge=0, le=1_000_000)
+    gold_gained: int = Field(default=0, ge=0, le=1_000_000)
+    source: str = Field(default="admin_grant", min_length=1, max_length=100)
 
 
 @router.post("/process", status_code=status.HTTP_200_OK)
 def process_progression_event(
     request: ProcessProgressionRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(RequireRole([UserRole.ADMIN])),
     db: Session = Depends(get_db),
 ):
-    """Process XP and Gold gains, triggering level-ups and updating power score."""
+    """Admin-only endpoint to process XP/Gold grants. Ordinary players cannot self-grant progression rewards."""
     uow = SQLAlchemyUnitOfWork(db)
     service = ProgressionService()
     try:
@@ -42,6 +45,8 @@ def process_progression_event(
             source=request.source,
         )
         return payload
+    except AppException as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 

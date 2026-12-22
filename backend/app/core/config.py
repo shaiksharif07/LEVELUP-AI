@@ -27,11 +27,38 @@ class Settings(BaseSettings):
     # Caching & Worker broker
     REDIS_URL: str = "redis://localhost:6379/0"
 
+    # Scheduler control (disabled by default to avoid duplicate jobs across multi-worker API servers)
+    ENABLE_SCHEDULER: bool = False
+
     # CORS Configuration
     ALLOWED_ORIGINS: str = ""
 
     # Logging levels
     LOG_LEVEL: str = "INFO"
+
+    INSECURE_DEFAULT_SECRETS: tuple[str, ...] = (
+        "default_secret_key_change_in_production",
+        "SuperSecretJwtSigningKeyForDevelopmentPurposesOnly9876",
+        "changeme",
+        "secret",
+    )
+
+    def validate_security_settings(self) -> None:
+        """Fail fast if an insecure or weak JWT signing secret is used outside dev/test."""
+        env_normalized = self.ENV.strip().lower()
+        if env_normalized in ("development", "dev", "test", "testing"):
+            return
+        secret = (self.JWT_SECRET_KEY or "").strip()
+        if not secret or secret in self.INSECURE_DEFAULT_SECRETS:
+            raise RuntimeError(
+                "Insecure JWT_SECRET_KEY configured for non-development environment. "
+                "Set a strong unique JWT_SECRET_KEY environment variable."
+            )
+        if len(secret) < 32:
+            raise RuntimeError(
+                "JWT_SECRET_KEY is too short for non-development environment "
+                "(minimum 32 characters required)."
+            )
 
     @property
     def parsed_cors_origins(self) -> List[str]:

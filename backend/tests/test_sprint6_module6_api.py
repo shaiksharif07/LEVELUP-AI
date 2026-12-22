@@ -35,13 +35,14 @@ def _create_hunter(
     power_score: int = 1500,
     streak: int = 5,
     strength: int = 20,
+    role: UserRole = UserRole.PLAYER,
 ) -> tuple[User, dict[str, str]]:
     suffix = uuid.uuid4().hex[:8]
     user = User(
         username=f"{username_prefix}_{suffix}",
         email=f"{username_prefix}_{suffix}@levelup.ai",
         hashed_password=get_password_hash("StrongPass123!"),
-        role=UserRole.PLAYER,
+        role=role,
         is_active=True,
     )
     db_session.add(user)
@@ -76,6 +77,19 @@ def hunter_a(db_session: Session):
 @pytest.fixture
 def hunter_b(db_session: Session):
     return _create_hunter(db_session, username_prefix="hunter_b", level=1, power_score=100, streak=0, strength=5)
+
+
+@pytest.fixture
+def admin_hunter(db_session: Session):
+    return _create_hunter(
+        db_session,
+        username_prefix="admin",
+        level=50,
+        power_score=5000,
+        streak=10,
+        strength=50,
+        role=UserRole.ADMIN,
+    )
 
 
 @pytest.fixture
@@ -214,27 +228,55 @@ def test_item_catalog_list_filter_paginate_and_missing(
 # =============================================================================
 
 
-def test_inventory_full_lifecycle(client: TestClient, db_session: Session, hunter_a):
+def test_inventory_full_lifecycle(client: TestClient, db_session: Session, hunter_a, admin_hunter):
     user, headers = hunter_a
+    _, admin_headers = admin_hunter
 
-    # 1. Add stackable item
-    add_resp = client.post(
+    # Ordinary player cannot mint arbitrary items directly (DEF-03)
+    forbidden_add = client.post(
         "/api/v1/inventory/items",
         json={
-            "item_name": "Shadow Crystal",
-            "item_type": "consumable",
-            "category": "material",
-            "quantity": 10,
-            "rarity": "Rare",
-            "weight": 0.5,
-            "is_stackable": True,
+            "item_name": "Exploit Sword",
+            "item_type": "weapon",
+            "category": "weapon",
+            "quantity": 1,
+            "power_bonus": 99999,
         },
         headers=headers,
     )
-    assert add_resp.status_code == 201
-    item_id = add_resp.json()["data"]["id"]
-    assert add_resp.json()["data"]["quantity"] == 10
-    assert add_resp.json()["data"]["is_stackable"] is True
+    assert forbidden_add.status_code == 403
+
+    # Admin minting endpoint works for ADMIN role
+    admin_add = client.post(
+        "/api/v1/inventory/items",
+        json={
+            "item_name": "Admin Grant Token",
+            "item_type": "quest_item",
+            "category": "quest_item",
+            "quantity": 1,
+        },
+        headers=admin_headers,
+    )
+    assert admin_add.status_code == 201
+
+    # Seed stackable item for player lifecycle test
+    seeded_item = InventoryItem(
+        user_id=user.id,
+        item_name="Shadow Crystal",
+        item_type=ItemType.CONSUMABLE,
+        category=ItemCategory.MATERIAL,
+        quantity=10,
+        rarity="Rare",
+        weight=0.5,
+        is_stackable=True,
+        max_stack_size=99,
+    )
+    db_session.add(seeded_item)
+    db_session.commit()
+    db_session.refresh(seeded_item)
+    item_id = str(seeded_item.id)
+    assert seeded_item.quantity == 10
+    assert seeded_item.is_stackable is True
 
     # 2. Retrieve inventory & single item
     list_resp = client.get("/api/v1/inventory?rarity=Rare", headers=headers)
@@ -404,12 +446,27 @@ def test_containers_crud_move_limits_and_idor(client: TestClient, db_session: Se
     b_items = client.get(f"/api/v1/inventory/containers/{vault_id}/items", headers=headers_b)
     assert b_items.status_code == 403
 
-    # Add item into main inventory and move to vault
-    item1 = client.post(
-        "/api/v1/inventory/items",
-        json={"item_name": "Iron Ore", "item_type": "quest_item", "category": "material", "quantity": 1, "weight": 5.0},
-        headers=headers_a,
-    ).json()["data"]
+    # Seed items for container transfer & policy tests (player cannot mint directly)
+    item1_obj = InventoryItem(
+        user_id=hunter_a[0].id,
+        item_name="Iron Ore",
+        item_type=ItemType.QUEST_ITEM,
+        category=ItemCategory.MATERIAL,
+        quantity=1,
+        weight=5.0,
+    )
+    item2_obj = InventoryItem(
+        user_id=hunter_a[0].id,
+        item_name="Gold Bar",
+        item_type=ItemType.QUEST_ITEM,
+        category=ItemCategory.MATERIAL,
+        quantity=1,
+        weight=2.0,
+    )
+    db_session.add_all([item1_obj, item2_obj])
+    db_session.commit()
+    item1 = {"id": str(item1_obj.id)}
+    item2 = {"id": str(item2_obj.id)}
 
     move_resp = client.post(
         f"/api/v1/inventory/containers/{vault_id}/move",
@@ -426,11 +483,6 @@ def test_containers_crud_move_limits_and_idor(client: TestClient, db_session: Se
     assert c_items.json()["data"]["container"]["current_weight"] == 5.0
 
     # Slot capacity enforced (slot_capacity=1)
-    item2 = client.post(
-        "/api/v1/inventory/items",
-        json={"item_name": "Gold Bar", "item_type": "quest_item", "category": "material", "quantity": 1, "weight": 2.0},
-        headers=headers_a,
-    ).json()["data"]
     full_resp = client.post(
         f"/api/v1/inventory/containers/{vault_id}/move",
         json={"item_id": item2["id"]},
@@ -438,7 +490,7 @@ def test_containers_crud_move_limits_and_idor(client: TestClient, db_session: Se
     )
     assert full_resp.status_code == 409
 
-    # Weight capacity enforced on direct add to container
+    # Weight capacity enforced on move to container
     heavy_container = InventoryContainer(
         owner_id=hunter_a[0].id,
         name="Tiny Pouch",
@@ -449,24 +501,25 @@ def test_containers_crud_move_limits_and_idor(client: TestClient, db_session: Se
         weight_capacity=2.0,
         max_weight=2.0,
     )
-    db_session.add(heavy_container)
+    boulder_obj = InventoryItem(
+        user_id=hunter_a[0].id,
+        item_name="Boulder",
+        item_type=ItemType.QUEST_ITEM,
+        category=ItemCategory.MATERIAL,
+        quantity=1,
+        weight=50.0,
+    )
+    db_session.add_all([heavy_container, boulder_obj])
     db_session.commit()
 
-    overweight_add = client.post(
-        "/api/v1/inventory/items",
-        json={
-            "item_name": "Boulder",
-            "item_type": "quest_item",
-            "category": "material",
-            "quantity": 1,
-            "weight": 50.0,
-            "container_id": str(heavy_container.id),
-        },
+    overweight_move = client.post(
+        f"/api/v1/inventory/containers/{heavy_container.id}/move",
+        json={"item_id": str(boulder_obj.id)},
         headers=headers_a,
     )
-    assert overweight_add.status_code == 409
+    assert overweight_move.status_code == 409
 
-    # IDOR: Hunter B cannot add item into Hunter A's container
+    # IDOR: Hunter B cannot mint into Hunter A's container (403)
     idor_add = client.post(
         "/api/v1/inventory/items",
         json={
@@ -845,21 +898,22 @@ def test_unauthenticated_requests_rejected(client: TestClient, method: str, path
     assert resp.status_code == 401
 
 
-def test_invalid_payloads_and_openapi_registration(client: TestClient, hunter_a):
+def test_invalid_payloads_and_openapi_registration(client: TestClient, hunter_a, admin_hunter):
     _, headers = hunter_a
+    _, admin_headers = admin_hunter
 
-    # Negative quantity / unknown field (mass assignment) rejected
+    # Negative quantity / unknown field (mass assignment) rejected (tested as ADMIN past RBAC)
     bad_add = client.post(
         "/api/v1/inventory/items",
         json={"item_name": "Bad", "item_type": "weapon", "quantity": -5},
-        headers=headers,
+        headers=admin_headers,
     )
     assert bad_add.status_code == 422
 
     mass_assign = client.post(
         "/api/v1/inventory/items",
         json={"item_name": "Hack", "item_type": "weapon", "quantity": 1, "user_id": str(uuid.uuid4())},
-        headers=headers,
+        headers=admin_headers,
     )
     assert mass_assign.status_code == 422
 

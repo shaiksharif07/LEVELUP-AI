@@ -6,7 +6,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db
+from app.api.deps import RequireRole, get_current_user, get_db
 from app.api.responses import (
     build_pagination,
     map_domain_exception,
@@ -16,7 +16,7 @@ from app.api.responses import (
 from app.core.rate_limit import RateLimiter
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
 from app.models.item import ItemCategory
-from app.models.user import ItemType, User
+from app.models.user import ItemType, User, UserRole
 from app.schemas.common import ApiEnvelope
 from app.schemas.inventory import (
     AddItemRequest,
@@ -181,14 +181,15 @@ def search_inventory(
     "/items",
     response_model=ApiEnvelope[InventoryItemResponseSchema],
     status_code=status.HTTP_201_CREATED,
-    summary="Add a new item to inventory",
+    summary="Admin-only: grant a new item into inventory",
+    description="Restricted to ADMIN role. Ordinary players must acquire items through trusted server-side workflows (quests, dungeons, loot claims).",
     responses=standard_error_responses(),
     dependencies=[Depends(RateLimiter(limit=60, window_seconds=60))],
 )
 def add_inventory_item(
     request: Request,
     body: AddItemRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(RequireRole([UserRole.ADMIN])),
     db: Session = Depends(get_db),
     command_service: InventoryCommandService = Depends(get_inventory_command_service),
 ):

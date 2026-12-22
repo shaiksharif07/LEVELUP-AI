@@ -24,6 +24,8 @@ app_start_time = datetime.now(timezone.utc)
 async def lifespan(app: FastAPI):
     # Initialize structured logs
     setup_logging()
+    # Fail fast on insecure secrets outside dev/test environments
+    settings.validate_security_settings()
     logging.info("Starting up LEVELUP AI backend application...")
     
     # Register event bus subscribers

@@ -411,3 +411,29 @@ class InventoryCommandService:
             self.repository.save(uow, item)
             uow.flush()
             return item, source_container_id
+
+    def delete_container(
+        self,
+        uow: AbstractUnitOfWork,
+        user_id: uuid.UUID,
+        container_id: uuid.UUID,
+    ) -> int:
+        """
+        Safely soft-delete an owned container by reassigning all contained items
+        to the owner's main inventory (container_id = None) so no items are lost.
+        Returns the number of reassigned items.
+        """
+        with uow:
+            container = self._get_owned_container(uow, user_id, container_id)
+            items = self.repository.list_user_inventory(uow, user_id, container_id=container_id)
+            reassigned = 0
+            for item in items:
+                item.container_id = None
+                self.repository.save(uow, item)
+                reassigned += 1
+
+            container.current_weight = 0.0
+            self.container_repository.save(uow, container)
+            self.container_repository.delete(uow, container_id)
+            uow.flush()
+            return reassigned

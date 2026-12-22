@@ -30,7 +30,7 @@ class ValidationException(AppException):
         super().__init__(
             message=message,
             code=code,
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             details=details,
         )
 
@@ -171,7 +171,7 @@ async def request_validation_exception_handler(request: Request, exc: RequestVal
     }
     if request_id:
         content["request_id"] = request_id
-    return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content=content)
+    return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, content=content)
 
 
 def register_exception_handlers(app: FastAPI) -> None:

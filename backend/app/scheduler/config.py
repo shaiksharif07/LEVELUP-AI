@@ -1,7 +1,9 @@
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class SchedulerSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="SCHEDULER_")
+
     timezone: str = "UTC"
     daily_reset_cron: str = "0 0 * * *"
     weekly_reset_cron: str = "0 0 * * 0"
@@ -13,6 +15,3 @@ class SchedulerSettings(BaseSettings):
     outbox_poll_seconds: int = 5
     outbox_batch_size: int = 50
     outbox_lease_seconds: int = 60
-
-    class Config:
-        env_prefix = "SCHEDULER_"

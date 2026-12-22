@@ -1,6 +1,6 @@
 # ADR-015: Transactional Outbox Pattern for Reliable Post-Commit Domain Events
 
-- **Status:** Proposed (deferred to post-infrastructure milestone — not yet implemented)
+- **Status:** Implemented (feature-gated behind `OUTBOX_ENABLED=true`, Alembic revision `0002_add_outbox_events`)
 - **Date:** 2026-12-22
 - **Related:** `ADR-003-event-bus.md`, `ADR-009-event-ordering.md`, `ADR-010-idempotency.md`, `ADR-012-event-ownership-lifecycle.md`
 

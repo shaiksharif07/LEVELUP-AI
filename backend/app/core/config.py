@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     # Scheduler control (disabled by default to avoid duplicate jobs across multi-worker API servers)
     ENABLE_SCHEDULER: bool = False
 
+    # Transactional Outbox (ADR-015): when True, UoW persists events atomically
+    # into outbox_events and the dedicated scheduler worker relays them via SKIP LOCKED.
+    OUTBOX_ENABLED: bool = False
+    OUTBOX_MAX_ATTEMPTS: int = 5
+
     # CORS Configuration
     ALLOWED_ORIGINS: str = ""
 

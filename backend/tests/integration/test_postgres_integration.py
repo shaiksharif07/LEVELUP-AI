@@ -20,6 +20,8 @@ from sqlalchemy.orm import sessionmaker
 import app.models  # noqa: F401
 from alembic import command
 from app.core.database import Base, normalize_database_url
+from app.core.events.base_event import DomainEvent
+from app.core.events.event_types import EventType
 from app.core.exceptions import ConflictException
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
 from app.models.equipment import (
@@ -35,9 +37,11 @@ from app.models.equipment import (
 from app.models.hunter import AttributeType, HunterAttributeModel
 from app.models.inventory import InventoryContainer
 from app.models.item import ContainerType, ContainerVisibility, ItemCategory
+from app.models.outbox import OutboxEvent, OutboxStatus
 from app.models.user import HunterRank, InventoryItem, ItemType, Profile, User
 from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
 from app.repositories.loot_repository import SQLAlchemyLootRepository
+from app.repositories.outbox_repository import OutboxRepository
 from app.services.loot_service import LootService
 
 TEST_DATABASE_URL = normalize_database_url(os.getenv("TEST_DATABASE_URL", ""))
@@ -93,10 +97,11 @@ def _create_user_and_profile(db) -> User:
     return user
 
 
-def test_pg_schema_and_all_44_tables_created(pg_engine, pg_migrated):
+def test_pg_schema_and_all_tables_created(pg_engine, pg_migrated):
     table_names = set(inspect(pg_engine).get_table_names()) - {"alembic_version"}
     assert table_names == set(Base.metadata.tables.keys())
-    assert len(table_names) == 44
+    assert len(table_names) == 45
+    assert "outbox_events" in table_names
 
 
 def test_pg_constraints_and_rollback(pg_session_factory):
@@ -256,3 +261,53 @@ def test_pg_concurrent_equipment_slot_uniqueness(pg_session_factory):
 
     assert outcomes.count("ok") == 1
     assert outcomes.count("conflict") == workers - 1
+
+
+def test_pg_outbox_skip_locked_concurrent_claim(pg_session_factory):
+    """Prove PostgreSQL SELECT ... FOR UPDATE SKIP LOCKED hands disjoint rows to concurrent workers."""
+    user_id = uuid.uuid4()
+    marker = uuid.uuid4().hex
+    repo = OutboxRepository()
+    total_events = 6
+
+    with pg_session_factory() as db:
+        uow = SQLAlchemyUnitOfWork(db, use_outbox=True)
+        for i in range(total_events):
+            uow.collect_event(
+                DomainEvent(
+                    event_type=EventType.XP_EARNED,
+                    user_id=user_id,
+                    source="pg_outbox_test",
+                    data={"marker": marker, "index": i},
+                )
+            )
+        uow.commit()
+
+    barrier = threading.Barrier(2)
+
+    def claim_slice(_worker_idx: int) -> list[uuid.UUID]:
+        barrier.wait()
+        with pg_session_factory() as session:
+            claimed = repo.claim_pending_batch(session, limit=total_events)
+            # Filter to events created by this test in case prior tests queued rows
+            mine = [r.id for r in claimed if (r.payload or {}).get("marker") == marker]
+            session.commit()
+            return mine
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        worker_a, worker_b = list(pool.map(claim_slice, range(2)))
+
+    set_a, set_b = set(worker_a), set(worker_b)
+    assert set_a.isdisjoint(set_b)
+    assert len(set_a | set_b) == total_events
+
+    with pg_session_factory() as db:
+        rows = (
+            db.execute(select(OutboxEvent).where(OutboxEvent.id.in_(set_a | set_b)))
+            .scalars()
+            .all()
+        )
+        assert all(row.status == OutboxStatus.PROCESSING for row in rows)
+        for row in rows:
+            db.delete(row)
+        db.commit()

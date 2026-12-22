@@ -10,6 +10,8 @@ class SchedulerSettings(BaseSettings):
     coalesce_jobs: bool = True
     misfire_grace_seconds: int = 60
     archive_after_days: int = 30
+    outbox_poll_seconds: int = 5
+    outbox_batch_size: int = 50
 
     class Config:
         env_prefix = "SCHEDULER_"

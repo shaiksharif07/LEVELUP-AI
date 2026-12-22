@@ -5,6 +5,7 @@ from typing import Dict, List, Optional
 from apscheduler.executors.pool import ThreadPoolExecutor
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
 from app.scheduler.config import SchedulerSettings
 from app.scheduler.interfaces import AbstractScheduler, JobRunInfo, SchedulerHealth
@@ -63,6 +64,11 @@ class APSchedulerScheduler(AbstractScheduler):
         if trigger_type == "crontab":
             trigger = CronTrigger.from_crontab(
                 trigger_config["expr"], timezone=self.settings.timezone
+            )
+        elif trigger_type == "interval":
+            trigger = IntervalTrigger(
+                seconds=int(trigger_config["seconds"]),
+                timezone=self.settings.timezone,
             )
         else:
             raise ValueError(f"Unsupported trigger type: {trigger_type}")

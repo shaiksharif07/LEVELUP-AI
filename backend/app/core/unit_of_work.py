@@ -6,8 +6,10 @@ from typing import Any, List
 
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.events.event_bus import event_bus
 from app.core.shared.events.domain_event_collector import DomainEventCollector
+from app.repositories.outbox_repository import OutboxRepository
 
 logger = logging.getLogger(__name__)
 
@@ -60,10 +62,18 @@ class SQLAlchemyUnitOfWork(AbstractUnitOfWork):
     that the already-committed database transaction was undone.
     """
 
-    def __init__(self, db: Session, event_collector: DomainEventCollector | None = None) -> None:
+    def __init__(
+        self,
+        db: Session,
+        event_collector: DomainEventCollector | None = None,
+        use_outbox: bool | None = None,
+        outbox_repository: OutboxRepository | None = None,
+    ) -> None:
         self.db = db
         self.event_collector = event_collector or DomainEventCollector()
         self.last_event_errors: List[Exception] = []
+        self.use_outbox = settings.OUTBOX_ENABLED if use_outbox is None else use_outbox
+        self._outbox_repository = outbox_repository or OutboxRepository()
 
     def __enter__(self) -> "SQLAlchemyUnitOfWork":
         return self
@@ -77,6 +87,17 @@ class SQLAlchemyUnitOfWork(AbstractUnitOfWork):
     def commit(self) -> None:
         events = self.event_collector.clear()
         self.last_event_errors = []
+
+        if self.use_outbox and events:
+            for event in events:
+                self._outbox_repository.enqueue(
+                    self.db,
+                    event,
+                    max_attempts=settings.OUTBOX_MAX_ATTEMPTS,
+                )
+            self.db.commit()
+            return
+
         self.db.commit()
         for event in events:
             try:

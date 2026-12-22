@@ -40,6 +40,7 @@ from app.models.item import (
     ItemCategory,
     ItemStats,
 )
+from app.models.outbox import OutboxEvent, OutboxStatus
 from app.models.quest import (
     HunterQuest,
     Quest,
@@ -164,4 +165,6 @@ __all__ = [
     "AchievementCategory",
     "AchievementModel",
     "HunterAchievementProgress",
+    "OutboxEvent",
+    "OutboxStatus",
 ]

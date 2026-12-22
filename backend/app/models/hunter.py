@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from enum import Enum
 
-from sqlalchemy import DateTime, ForeignKey, Integer, Enum as SQLEnum
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, UniqueConstraint, Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -25,6 +25,10 @@ class HunterAttributeModel(Base):
     """Detailed attribute model storing base, bonus, gear, and buff values."""
 
     __tablename__ = "hunter_attribute_records"
+    __table_args__ = (
+        UniqueConstraint("user_id", "attribute_type", name="uq_hunter_attr_records_user_type"),
+        Index("ix_hunter_attr_records_user_id", "user_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4

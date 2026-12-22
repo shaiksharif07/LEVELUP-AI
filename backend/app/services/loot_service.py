@@ -5,6 +5,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import List, Optional, Tuple
 
+from sqlalchemy.exc import IntegrityError
+
 from app.core.exceptions import (
     ConflictException,
     ForbiddenException,
@@ -12,7 +14,7 @@ from app.core.exceptions import (
 )
 from app.core.unit_of_work import AbstractUnitOfWork
 from app.engines.loot_engine import LootEngine
-from app.models.equipment import LootTable, Rarity
+from app.models.equipment import LootClaim, LootTable, Rarity
 from app.models.item import ItemCategory
 from app.models.user import HunterRank, InventoryItem, ItemType, Profile
 from app.policies.equipment_policy import EquipmentPolicy
@@ -196,12 +198,30 @@ class LootService:
         idempotency_key: str,
         source: str = "dungeon_clear",
     ) -> LootClaimResponse:
-        """Atomically and idempotently roll & grant loot from a trusted server-side loot table."""
+        """Atomically and idempotently roll & grant loot using the dedicated loot_claims ledger."""
         claim_marker = f"claim:{idempotency_key}:{loot_table_id}"
         with uow:
             loot_table, profile = self._validate_loot_table_access(uow, user_id, loot_table_id)
 
-            if self.loot_repository.has_claim_key(uow, user_id, claim_marker):
+            if self.loot_repository.get_loot_claim(uow, user_id, idempotency_key) is not None:
+                raise ConflictException(
+                    "Loot has already been claimed for this idempotency key.",
+                    code="LOOT_ALREADY_CLAIMED",
+                )
+
+            # Reserve the unique (user_id, idempotency_key) claim row first so concurrent
+            # transactions fail atomically via IntegrityError before granting any items.
+            claim = LootClaim(
+                user_id=user_id,
+                loot_table_id=loot_table.id,
+                idempotency_key=idempotency_key,
+                source=source[:60],
+                claimed_item_ids=[],
+            )
+            try:
+                self.loot_repository.save_loot_claim(uow, claim)
+            except IntegrityError:
+                uow.rollback()
                 raise ConflictException(
                     "Loot has already been claimed for this idempotency key.",
                     code="LOOT_ALREADY_CLAIMED",
@@ -260,6 +280,9 @@ class LootService:
                     )
                 )
 
+            claim.claimed_item_ids = [str(cid) for cid in claimed_item_ids]
+            uow.db.add(claim)
+
             self.loot_repository.record_audit_event(
                 uow=uow,
                 user_id=user_id,
@@ -274,7 +297,7 @@ class LootService:
                 source=source,
                 claimed_items=claimed_schemas,
                 claimed_item_ids=claimed_item_ids,
-                claimed_at=datetime.now(timezone.utc),
+                claimed_at=claim.claimed_at,
             )
 
     def get_loot_history(

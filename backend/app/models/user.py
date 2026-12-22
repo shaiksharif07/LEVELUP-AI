@@ -2,7 +2,20 @@ import uuid
 from datetime import date as python_date, datetime, timezone
 from enum import Enum
 from typing import Optional
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Float, Date, JSON, Enum as SQLEnum
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    JSON,
+    String,
+    UniqueConstraint,
+    Enum as SQLEnum,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -133,6 +146,13 @@ class User(Base):
 
 class Profile(Base):
     __tablename__ = "profiles"
+    __table_args__ = (
+        CheckConstraint("level >= 1", name="ck_profile_level_pos"),
+        CheckConstraint("xp >= 0", name="ck_profile_xp_nonneg"),
+        CheckConstraint("gold >= 0", name="ck_profile_gold_nonneg"),
+        CheckConstraint("stat_points >= 0", name="ck_profile_stat_points_nonneg"),
+        CheckConstraint("skill_points >= 0", name="ck_profile_skill_points_nonneg"),
+    )
 
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
@@ -183,6 +203,10 @@ class Profile(Base):
 
 class HunterAttribute(Base):
     __tablename__ = "hunter_attributes"
+    __table_args__ = (
+        UniqueConstraint("profile_id", "name", name="uq_hunter_attr_profile_name"),
+        Index("ix_hunter_attributes_profile_id", "profile_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -268,6 +292,10 @@ class Achievement(Base):
 
 class HunterAchievement(Base):
     __tablename__ = "hunter_achievements"
+    __table_args__ = (
+        UniqueConstraint("hunter_id", "achievement_id", name="uq_hunter_ach_hunter_ach"),
+        Index("ix_hunter_achievements_hunter_id", "hunter_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -289,6 +317,16 @@ class HunterAchievement(Base):
 
 class InventoryItem(Base):
     __tablename__ = "inventory_items"
+    __table_args__ = (
+        CheckConstraint("quantity >= 0", name="ck_inventory_item_qty_nonneg"),
+        CheckConstraint("weight >= 0.0", name="ck_inventory_item_weight_nonneg"),
+        CheckConstraint("current_durability >= 0", name="ck_inventory_item_durability_nonneg"),
+        CheckConstraint("max_durability >= 1", name="ck_inventory_item_max_durability_pos"),
+        CheckConstraint("current_durability <= max_durability", name="ck_inventory_item_durability_lte_max"),
+        Index("ix_inventory_items_user_id", "user_id"),
+        Index("ix_inventory_items_container_id", "container_id"),
+        Index("ix_inventory_items_template_id", "template_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -372,6 +410,10 @@ class InventoryItem(Base):
 
 class DailyProgress(Base):
     __tablename__ = "daily_progress"
+    __table_args__ = (
+        UniqueConstraint("user_id", "date", name="uq_daily_progress_user_date"),
+        Index("ix_daily_progress_user_id", "user_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -414,6 +456,9 @@ class Notification(Base):
 
 class Session(Base):
     __tablename__ = "sessions"
+    __table_args__ = (
+        Index("ix_sessions_user_id", "user_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -530,6 +575,11 @@ class PasswordResetToken(Base):
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
+    __table_args__ = (
+        Index("ix_audit_logs_user_id", "user_id"),
+        Index("ix_audit_logs_event_type", "event_type"),
+        Index("ix_audit_logs_created_at", "created_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4

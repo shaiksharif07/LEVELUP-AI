@@ -5,7 +5,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Optional
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Enum as SQLEnum, Boolean
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -45,6 +45,11 @@ class HunterAchievementProgress(Base):
     """Association tracking hunter progression towards specific achievements."""
 
     __tablename__ = "hunter_achievement_progress"
+    __table_args__ = (
+        UniqueConstraint("user_id", "achievement_id", name="uq_hunter_ach_progress_user_ach"),
+        CheckConstraint("current_progress >= 0", name="ck_hunter_ach_progress_nonneg"),
+        Index("ix_hunter_ach_progress_user_id", "user_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4

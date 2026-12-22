@@ -1,15 +1,26 @@
 from sqlalchemy import create_engine, text
-from sqlalchemy.orm import DeclarativeBase, sessionmaker, Session
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import settings
 
-# Create engine with connections pool configurations
-engine = create_engine(
-    settings.DATABASE_URL,
-    pool_pre_ping=True,
-    pool_size=10,
-    max_overflow=20,
-)
+
+def create_db_engine(database_url: str):
+    """Create a SQLAlchemy engine with dialect-aware pooling configuration."""
+    if database_url.startswith("sqlite"):
+        return create_engine(
+            database_url,
+            connect_args={"check_same_thread": False},
+        )
+    return create_engine(
+        database_url,
+        pool_pre_ping=True,
+        pool_size=10,
+        max_overflow=20,
+    )
+
+
+# Create dialect-aware engine
+engine = create_db_engine(settings.DATABASE_URL)
 
 # Local session factory
 SessionLocal = sessionmaker(

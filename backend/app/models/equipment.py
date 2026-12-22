@@ -5,7 +5,19 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import List, Optional
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, JSON, Enum as SQLEnum
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    JSON,
+    String,
+    UniqueConstraint,
+    Enum as SQLEnum,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -95,6 +107,9 @@ class Loadout(Base):
     """Named gear build configuration for a hunter profile."""
 
     __tablename__ = "loadouts"
+    __table_args__ = (
+        Index("ix_loadouts_user_id", "user_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -127,6 +142,12 @@ class Equipment(Base):
     """Equipped item mapping referencing an InventoryItem instance per slot and loadout."""
 
     __tablename__ = "equipment"
+    __table_args__ = (
+        UniqueConstraint("user_id", "loadout_id", "slot", name="uq_equipment_user_loadout_slot"),
+        Index("ix_equipment_user_id", "user_id"),
+        Index("ix_equipment_loadout_id", "loadout_id"),
+        Index("ix_equipment_inventory_item_id", "inventory_item_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -174,6 +195,11 @@ class LootDropRule(Base):
     """Specific item drop rules and probabilities inside a loot table."""
 
     __tablename__ = "loot_drop_rules"
+    __table_args__ = (
+        CheckConstraint("drop_chance >= 0.0 AND drop_chance <= 1.0", name="ck_loot_drop_chance_range"),
+        CheckConstraint("min_quantity >= 1", name="ck_loot_min_qty_positive"),
+        CheckConstraint("max_quantity >= min_quantity", name="ck_loot_max_qty_gte_min"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -191,3 +217,30 @@ class LootDropRule(Base):
     # Relationships
     loot_table: Mapped["LootTable"] = relationship("LootTable", back_populates="drop_rules")
     item_template: Mapped["ItemTemplate"] = relationship("ItemTemplate")
+
+
+class LootClaim(Base):
+    """Dedicated idempotency ledger preventing duplicate loot claims across concurrent requests."""
+
+    __tablename__ = "loot_claims"
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_key", name="uq_loot_claims_user_idempotency"),
+        Index("ix_loot_claims_user_id", "user_id"),
+        Index("ix_loot_claims_loot_table_id", "loot_table_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    loot_table_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("loot_tables.id", ondelete="SET NULL"), nullable=True
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(100), nullable=False)
+    source: Mapped[str] = mapped_column(String(60), default="dungeon_clear", nullable=False)
+    claimed_item_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    claimed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )

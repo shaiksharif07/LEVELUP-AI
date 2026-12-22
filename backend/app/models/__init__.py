@@ -69,10 +69,26 @@ from app.models.equipment import (
     Equipment,
     LootTable,
     LootDropRule,
+    LootClaim,
 )
 from app.models.hunter import (
     AttributeType,
     HunterAttributeModel,
+)
+from app.models.skill import (
+    Skill,
+    SkillCategory,
+    SkillType,
+    HunterSkill,
+)
+from app.models.title import (
+    TitleModel,
+    HunterTitleAssociation,
+)
+from app.models.achievement import (
+    AchievementCategory,
+    AchievementModel,
+    HunterAchievementProgress,
 )
 
 __all__ = [
@@ -136,6 +152,16 @@ __all__ = [
     "Equipment",
     "LootTable",
     "LootDropRule",
+    "LootClaim",
     "AttributeType",
     "HunterAttributeModel",
+    "Skill",
+    "SkillCategory",
+    "SkillType",
+    "HunterSkill",
+    "TitleModel",
+    "HunterTitleAssociation",
+    "AchievementCategory",
+    "AchievementModel",
+    "HunterAchievementProgress",
 ]

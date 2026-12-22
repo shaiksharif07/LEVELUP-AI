@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Enum as SQLEnum
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -16,6 +16,12 @@ class InventoryContainer(Base):
     """Multi-container infrastructure (Player Inventory, Vault, Guild Storage, Mailbox, etc.)."""
 
     __tablename__ = "inventory_containers"
+    __table_args__ = (
+        CheckConstraint("slot_capacity >= 1", name="ck_container_slot_capacity_pos"),
+        CheckConstraint("current_weight >= 0.0", name="ck_container_current_weight_nonneg"),
+        CheckConstraint("max_weight > 0.0", name="ck_container_max_weight_pos"),
+        Index("ix_inventory_containers_owner_id", "owner_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4

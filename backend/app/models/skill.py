@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Dict
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Enum as SQLEnum, JSON
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -50,6 +50,11 @@ class HunterSkill(Base):
     """Association table storing hunter learned skills and current upgrade level."""
 
     __tablename__ = "hunter_skills"
+    __table_args__ = (
+        UniqueConstraint("user_id", "skill_id", name="uq_hunter_skills_user_skill"),
+        CheckConstraint("current_level >= 1", name="ck_hunter_skills_level_pos"),
+        Index("ix_hunter_skills_user_id", "user_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4

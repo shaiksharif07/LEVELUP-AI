@@ -1,4 +1,4 @@
-"""Repository for querying Loot tables, drop rules, idempotency records, and loot history."""
+"""Repository for querying Loot tables, drop rules, idempotency claims, and loot history."""
 
 import uuid
 from abc import ABC, abstractmethod
@@ -7,7 +7,7 @@ from typing import List, Optional
 from sqlalchemy import func, select
 
 from app.core.unit_of_work import AbstractUnitOfWork
-from app.models.equipment import LootTable
+from app.models.equipment import LootClaim, LootTable
 from app.models.user import AuditLog, HunterRank, InventoryItem
 
 
@@ -33,9 +33,13 @@ class LootRepository(ABC):
         pass
 
     @abstractmethod
-    def has_claim_key(
-        self, uow: AbstractUnitOfWork, user_id: uuid.UUID, claim_marker: str
-    ) -> bool:
+    def get_loot_claim(
+        self, uow: AbstractUnitOfWork, user_id: uuid.UUID, idempotency_key: str
+    ) -> Optional[LootClaim]:
+        pass
+
+    @abstractmethod
+    def save_loot_claim(self, uow: AbstractUnitOfWork, claim: LootClaim) -> LootClaim:
         pass
 
     @abstractmethod
@@ -76,15 +80,19 @@ class SQLAlchemyLootRepository(LootRepository):
         uow.db.flush()
         return loot_table
 
-    def has_claim_key(
-        self, uow: AbstractUnitOfWork, user_id: uuid.UUID, claim_marker: str
-    ) -> bool:
-        stmt = select(AuditLog.id).where(
-            AuditLog.user_id == user_id,
-            AuditLog.event_type == "LOOT_CLAIMED",
-            AuditLog.details == claim_marker,
+    def get_loot_claim(
+        self, uow: AbstractUnitOfWork, user_id: uuid.UUID, idempotency_key: str
+    ) -> Optional[LootClaim]:
+        stmt = select(LootClaim).where(
+            LootClaim.user_id == user_id,
+            LootClaim.idempotency_key == idempotency_key,
         )
-        return uow.db.execute(stmt).first() is not None
+        return uow.db.execute(stmt).scalars().first()
+
+    def save_loot_claim(self, uow: AbstractUnitOfWork, claim: LootClaim) -> LootClaim:
+        uow.db.add(claim)
+        uow.db.flush()
+        return claim
 
     def record_audit_event(
         self, uow: AbstractUnitOfWork, user_id: uuid.UUID, event_type: str, details: str

@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Dict
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, JSON, Boolean
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -31,6 +31,10 @@ class HunterTitleAssociation(Base):
     """Association table managing unlocked titles and currently equipped title."""
 
     __tablename__ = "hunter_titles"
+    __table_args__ = (
+        UniqueConstraint("user_id", "title_id", name="uq_hunter_titles_user_title"),
+        Index("ix_hunter_titles_user_id", "user_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4

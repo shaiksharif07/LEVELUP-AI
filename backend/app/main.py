@@ -164,23 +164,61 @@ def health_live() -> dict:
 @app.get("/health/ready", tags=["System"])
 def health_ready(db: Session = Depends(get_db)) -> JSONResponse:
     """
-    Readiness probe validating postgres database and redis cache viability.
+    Readiness probe validating database, Redis, scheduler (when enabled), and outbox status.
     """
+    import time
+
+    start_db = time.perf_counter()
     db_healthy = verify_db_connection(db)
-    
-    redis_healthy, _ = ping_redis()
-        
-    status_code = status.HTTP_200_OK if (db_healthy and redis_healthy) else status.HTTP_503_SERVICE_UNAVAILABLE
+    db_latency = round((time.perf_counter() - start_db) * 1000, 2) if db_healthy else None
+
+    redis_healthy, redis_latency_raw = ping_redis()
+    redis_latency = round(redis_latency_raw, 2) if redis_latency_raw is not None else None
+
+    # Scheduler is optional inside API workers (runs in a dedicated worker container)
+    if settings.ENABLE_SCHEDULER:
+        sched = getattr(app.state, "scheduler", None)
+        scheduler_running = bool(sched and sched.is_running())
+        scheduler_status = "healthy" if scheduler_running else "unhealthy"
+        scheduler_ready = scheduler_running
+    else:
+        scheduler_status = "disabled"
+        scheduler_ready = True
+
+    outbox_info: dict = {"status": "disabled"}
+    if settings.OUTBOX_ENABLED and db_healthy:
+        try:
+            from app.repositories.outbox_repository import OutboxRepository
+
+            summary = OutboxRepository().get_summary(db)
+            outbox_info = {
+                "status": "healthy",
+                "pending": summary["pending"],
+                "failed": summary["failed"],
+                "expired_leases": summary["expired_leases"],
+            }
+        except Exception:
+            outbox_info = {"status": "unhealthy"}
+
+    ready = db_healthy and redis_healthy and scheduler_ready
+    status_code = status.HTTP_200_OK if ready else status.HTTP_503_SERVICE_UNAVAILABLE
     return JSONResponse(
         status_code=status_code,
         content={
-            "status": "ready" if (db_healthy and redis_healthy) else "unready",
+            "status": "ready" if ready else "unready",
             "components": {
                 "database": "healthy" if db_healthy else "unhealthy",
-                "redis": "healthy" if redis_healthy else "unhealthy"
+                "redis": "healthy" if redis_healthy else "unhealthy",
+                "scheduler": scheduler_status,
+                "outbox": outbox_info["status"],
             },
-            "timestamp": datetime.now(timezone.utc).isoformat()
-        }
+            "details": {
+                "database_latency_ms": db_latency,
+                "redis_latency_ms": redis_latency,
+                "outbox": outbox_info,
+            },
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        },
     )
 
 

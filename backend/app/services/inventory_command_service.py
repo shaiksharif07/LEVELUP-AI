@@ -337,8 +337,19 @@ class InventoryCommandService:
                 )
 
             self.repository.save(uow, item)
+            repaired_amount = max(0, item.max_durability - previous_durability)
+            if repaired_amount > 0:
+                from app.repositories.history_repository import HistoryRepository
+
+                HistoryRepository().record_repair(
+                    uow=uow,
+                    user_id=user_id,
+                    inventory_item_id=item.id,
+                    repaired_durability=repaired_amount,
+                    cost_gold=cost_paid,
+                )
             uow.flush()
-            return item, max(0, item.max_durability - previous_durability)
+            return item, repaired_amount
 
     def create_container(
         self,

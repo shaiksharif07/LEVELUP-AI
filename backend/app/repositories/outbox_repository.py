@@ -3,7 +3,7 @@
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from enum import Enum
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -248,3 +248,80 @@ class OutboxRepository:
             (status.value if isinstance(status, Enum) else str(status)): int(count)
             for status, count in rows
         }
+
+    def get_summary(
+        self, db: Session, now: datetime | None = None
+    ) -> Dict[str, int]:
+        """Return safe operational counts for outbox observability endpoints."""
+        current_time = now or datetime.now(timezone.utc)
+        counts = self.count_by_status(db)
+        expired_leases = int(
+            db.execute(
+                select(func.count(OutboxEvent.id)).where(
+                    OutboxEvent.status == OutboxStatus.PROCESSING,
+                    OutboxEvent.lease_expires_at.is_not(None),
+                    OutboxEvent.lease_expires_at <= current_time,
+                )
+            ).scalar()
+            or 0
+        )
+        retriable_pending = int(
+            db.execute(
+                select(func.count(OutboxEvent.id)).where(
+                    OutboxEvent.status == OutboxStatus.PENDING,
+                    OutboxEvent.attempts > 0,
+                )
+            ).scalar()
+            or 0
+        )
+        pending = counts.get(OutboxStatus.PENDING.value, 0)
+        processing = counts.get(OutboxStatus.PROCESSING.value, 0)
+        published = counts.get(OutboxStatus.PUBLISHED.value, 0)
+        failed = counts.get(OutboxStatus.FAILED.value, 0)
+        return {
+            "total": pending + processing + published + failed,
+            "pending": pending,
+            "processing": processing,
+            "published": published,
+            "failed": failed,
+            "expired_leases": expired_leases,
+            "retriable_pending": retriable_pending,
+        }
+
+    def list_events(
+        self,
+        db: Session,
+        status: Optional[OutboxStatus] = None,
+        event_type: Optional[str] = None,
+        expired_only: bool = False,
+        offset: int = 0,
+        limit: int = 20,
+        now: datetime | None = None,
+    ) -> Tuple[List[OutboxEvent], int]:
+        """List outbox rows with safe filtering and pagination."""
+        current_time = now or datetime.now(timezone.utc)
+        filters = []
+        if status is not None:
+            filters.append(OutboxEvent.status == status)
+        if event_type:
+            filters.append(OutboxEvent.event_type == event_type)
+        if expired_only:
+            filters.append(OutboxEvent.status == OutboxStatus.PROCESSING)
+            filters.append(OutboxEvent.lease_expires_at.is_not(None))
+            filters.append(OutboxEvent.lease_expires_at <= current_time)
+
+        total = int(
+            db.execute(select(func.count(OutboxEvent.id)).where(*filters)).scalar() or 0
+        )
+        rows = list(
+            db.execute(
+                select(OutboxEvent)
+                .where(*filters)
+                .order_by(OutboxEvent.created_at.desc(), OutboxEvent.id.desc())
+                .offset(max(0, offset))
+                .limit(max(1, limit))
+            )
+            .scalars()
+            .all()
+        )
+        return rows, total

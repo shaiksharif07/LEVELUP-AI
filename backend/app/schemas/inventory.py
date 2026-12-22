@@ -150,3 +150,41 @@ class InventoryToggleResponse(BaseModel):
     item_id: uuid.UUID
     field: str
     value: bool
+
+
+class RepairHistoryItemSchema(BaseModel):
+    """Serialized durability repair history record."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    inventory_item_id: uuid.UUID
+    repaired_durability: int
+    cost_gold: int
+    repaired_at: datetime
+
+
+class RepairHistoryListResponse(BaseModel):
+    """Paginated repair history response payload."""
+
+    items: List[RepairHistoryItemSchema]
+    pagination: PaginationMeta
+
+
+class TradeHistoryItemSchema(BaseModel):
+    """Serialized player-to-player trade history record."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    sender_id: uuid.UUID
+    receiver_id: uuid.UUID
+    inventory_item_id: uuid.UUID
+    traded_at: datetime
+
+
+class TradeHistoryListResponse(BaseModel):
+    """Paginated trade history response payload."""
+
+    items: List[TradeHistoryItemSchema]
+    pagination: PaginationMeta

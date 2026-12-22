@@ -1,7 +1,7 @@
 """FastAPI REST endpoints for Inventory management, sorting, stacking, capacity, and weight."""
 
 import uuid
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.orm import Session
@@ -17,6 +17,7 @@ from app.core.rate_limit import RateLimiter
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
 from app.models.item import ItemCategory
 from app.models.user import ItemType, User, UserRole
+from app.repositories.history_repository import HistoryRepository
 from app.schemas.common import ApiEnvelope
 from app.schemas.inventory import (
     AddItemRequest,
@@ -28,8 +29,12 @@ from app.schemas.inventory import (
     InventorySplitResponse,
     InventoryToggleResponse,
     MergeStacksRequest,
+    RepairHistoryItemSchema,
+    RepairHistoryListResponse,
     RepairItemRequest,
     SplitStackRequest,
+    TradeHistoryItemSchema,
+    TradeHistoryListResponse,
     WeightSummaryResponse,
 )
 from app.services.inventory_command_service import InventoryCommandService
@@ -132,6 +137,80 @@ def get_inventory_weight(
     try:
         summary = query_service.get_weight_summary(uow=uow, user_id=current_user.id)
         return success_envelope(request, WeightSummaryResponse.model_validate(summary))
+    except Exception as exc:
+        return map_domain_exception(request, exc)
+
+
+@router.get(
+    "/history/repairs",
+    response_model=ApiEnvelope[RepairHistoryListResponse],
+    status_code=status.HTTP_200_OK,
+    summary="List player durability repair history",
+    description="Retrieve paginated repair audit records belonging to the authenticated hunter.",
+    responses=standard_error_responses(),
+)
+def get_repair_history(
+    request: Request,
+    item_id: Optional[uuid.UUID] = Query(None, description="Filter by inventory item UUID"),
+    page: int = Query(1, ge=1, description="1-indexed page number"),
+    page_size: int = Query(20, ge=1, le=100, description="Records per page (max 100)"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    uow = SQLAlchemyUnitOfWork(db)
+    try:
+        offset = (page - 1) * page_size
+        rows, total = HistoryRepository().list_repair_history(
+            uow=uow,
+            user_id=current_user.id,
+            item_id=item_id,
+            offset=offset,
+            limit=page_size,
+        )
+        payload = RepairHistoryListResponse(
+            items=[RepairHistoryItemSchema.model_validate(row) for row in rows],
+            pagination=build_pagination(total=total, page=page, page_size=page_size),
+        )
+        return success_envelope(request, payload)
+    except Exception as exc:
+        return map_domain_exception(request, exc)
+
+
+@router.get(
+    "/history/trades",
+    response_model=ApiEnvelope[TradeHistoryListResponse],
+    status_code=status.HTTP_200_OK,
+    summary="List player trade history",
+    description="Retrieve paginated trade audit records where the authenticated hunter is sender or receiver.",
+    responses=standard_error_responses(),
+)
+def get_trade_history(
+    request: Request,
+    item_id: Optional[uuid.UUID] = Query(None, description="Filter by inventory item UUID"),
+    role: Literal["all", "sent", "received"] = Query(
+        "all", description="Filter by trade participation role"
+    ),
+    page: int = Query(1, ge=1, description="1-indexed page number"),
+    page_size: int = Query(20, ge=1, le=100, description="Records per page (max 100)"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    uow = SQLAlchemyUnitOfWork(db)
+    try:
+        offset = (page - 1) * page_size
+        rows, total = HistoryRepository().list_trade_history(
+            uow=uow,
+            user_id=current_user.id,
+            item_id=item_id,
+            role=role,
+            offset=offset,
+            limit=page_size,
+        )
+        payload = TradeHistoryListResponse(
+            items=[TradeHistoryItemSchema.model_validate(row) for row in rows],
+            pagination=build_pagination(total=total, page=page, page_size=page_size),
+        )
+        return success_envelope(request, payload)
     except Exception as exc:
         return map_domain_exception(request, exc)
 

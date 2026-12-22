@@ -39,6 +39,7 @@ class OutboxEvent(Base):
         CheckConstraint("attempts >= 0", name="ck_outbox_events_attempts_nonneg"),
         CheckConstraint("max_attempts >= 1", name="ck_outbox_events_max_attempts_pos"),
         Index("ix_outbox_events_status_available_at", "status", "available_at"),
+        Index("ix_outbox_events_status_lease_expires_at", "status", "lease_expires_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -62,6 +63,13 @@ class OutboxEvent(Base):
         DateTime(timezone=True), nullable=False, default=_utc_now, index=True
     )
     last_error: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    locked_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    locked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    lease_expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utc_now
     )

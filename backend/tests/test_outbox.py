@@ -117,7 +117,14 @@ def test_outbox_relay_publishes_and_injects_outbox_event_id(db_session: Session)
     with patch("app.services.outbox_relay_service.event_bus.publish", side_effect=_capture):
         stats = relay.process_batch(db_session, batch_size=10)
 
-    assert stats == {"claimed": 1, "published": 1, "retried": 0, "failed": 0}
+    assert stats == {
+        "claimed": 1,
+        "published": 1,
+        "retried": 0,
+        "failed": 0,
+        "reaped_retried": 0,
+        "reaped_failed": 0,
+    }
     assert len(received) == 1
     assert received[0].event_type == EventType.LEVEL_UP
     assert received[0].user_id == user_id
@@ -157,7 +164,14 @@ def test_outbox_relay_retries_with_backoff_then_marks_failed(db_session: Session
     ):
         stats1 = relay.process_batch(db_session, now=base_time)
 
-    assert stats1 == {"claimed": 1, "published": 0, "retried": 1, "failed": 0}
+    assert stats1 == {
+        "claimed": 1,
+        "published": 0,
+        "retried": 1,
+        "failed": 0,
+        "reaped_retried": 0,
+        "reaped_failed": 0,
+    }
     reloaded = db_session.get(OutboxEvent, record_id)
     assert reloaded is not None
     assert reloaded.status == OutboxStatus.PENDING
@@ -175,7 +189,14 @@ def test_outbox_relay_retries_with_backoff_then_marks_failed(db_session: Session
     ):
         stats2 = relay.process_batch(db_session, now=base_time + timedelta(seconds=15))
 
-    assert stats2 == {"claimed": 1, "published": 0, "retried": 0, "failed": 1}
+    assert stats2 == {
+        "claimed": 1,
+        "published": 0,
+        "retried": 0,
+        "failed": 1,
+        "reaped_retried": 0,
+        "reaped_failed": 0,
+    }
     reloaded_final = db_session.get(OutboxEvent, record_id)
     assert reloaded_final is not None
     assert reloaded_final.status == OutboxStatus.FAILED
@@ -231,3 +252,209 @@ def test_scheduler_bootstrap_registers_outbox_relay_only_when_enabled():
 
     enabled = SchedulerBootstrap(outbox_enabled=True)
     assert "outbox_relay" in enabled.scheduler._registered_jobs
+
+
+def test_outbox_reap_expired_lease_requeues_with_backoff_and_ignores_active_and_published(
+    db_session: Session,
+):
+    repo = OutboxRepository()
+    base_time = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+
+    # Expired PROCESSING lease with remaining attempts -> PENDING with backoff
+    expired = repo.enqueue(
+        db_session,
+        DomainEvent(EventType.XP_EARNED, uuid.uuid4(), "lease_test", {"kind": "expired"}),
+        max_attempts=3,
+        available_at=base_time - timedelta(minutes=2),
+    )
+    expired.status = OutboxStatus.PROCESSING
+    expired.attempts = 1
+    expired.locked_by = "crashed-worker"
+    expired.locked_at = base_time - timedelta(minutes=2)
+    expired.lease_expires_at = base_time - timedelta(seconds=5)
+
+    # Active PROCESSING lease -> must NOT be reclaimed
+    active = repo.enqueue(
+        db_session,
+        DomainEvent(EventType.XP_EARNED, uuid.uuid4(), "lease_test", {"kind": "active"}),
+        max_attempts=3,
+        available_at=base_time - timedelta(minutes=1),
+    )
+    active.status = OutboxStatus.PROCESSING
+    active.attempts = 1
+    active.locked_by = "healthy-worker"
+    active.locked_at = base_time - timedelta(seconds=10)
+    active.lease_expires_at = base_time + timedelta(seconds=50)
+
+    # PUBLISHED row with past lease_expires_at -> must NEVER be reclaimed
+    published = repo.enqueue(
+        db_session,
+        DomainEvent(EventType.XP_EARNED, uuid.uuid4(), "lease_test", {"kind": "published"}),
+        max_attempts=3,
+        available_at=base_time - timedelta(minutes=5),
+    )
+    published.status = OutboxStatus.PUBLISHED
+    published.attempts = 1
+    published.published_at = base_time - timedelta(minutes=4)
+    published.lease_expires_at = base_time - timedelta(minutes=3)
+
+    db_session.commit()
+
+    reaped = repo.reap_expired_leases(db_session, base_backoff_seconds=10, now=base_time)
+    db_session.commit()
+
+    assert reaped == {"reaped_retried": 1, "reaped_failed": 0}
+
+    db_session.refresh(expired)
+    db_session.refresh(active)
+    db_session.refresh(published)
+
+    assert expired.status == OutboxStatus.PENDING
+    assert expired.locked_by is None
+    assert expired.locked_at is None
+    assert expired.lease_expires_at is None
+    assert expired.last_error == "Processing lease expired; reclaimed for retry."
+
+    assert active.status == OutboxStatus.PROCESSING
+    assert active.locked_by == "healthy-worker"
+
+    assert published.status == OutboxStatus.PUBLISHED
+    assert published.published_at is not None
+
+
+def test_outbox_reap_expired_lease_marks_failed_when_max_attempts_exhausted(
+    db_session: Session,
+):
+    repo = OutboxRepository()
+    base_time = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+
+    exhausted = repo.enqueue(
+        db_session,
+        DomainEvent(EventType.LEVEL_UP, uuid.uuid4(), "exhausted_test", {"level": 2}),
+        max_attempts=2,
+        available_at=base_time - timedelta(minutes=2),
+    )
+    exhausted.status = OutboxStatus.PROCESSING
+    exhausted.attempts = 2
+    exhausted.locked_by = "dead-worker"
+    exhausted.locked_at = base_time - timedelta(minutes=2)
+    exhausted.lease_expires_at = base_time - timedelta(seconds=1)
+    db_session.commit()
+
+    reaped = repo.reap_expired_leases(db_session, base_backoff_seconds=10, now=base_time)
+    db_session.commit()
+
+    assert reaped == {"reaped_retried": 0, "reaped_failed": 1}
+    db_session.refresh(exhausted)
+    assert exhausted.status == OutboxStatus.FAILED
+    assert exhausted.locked_by is None
+    assert exhausted.lease_expires_at is None
+    assert exhausted.last_error == "Processing lease expired after max attempts."
+
+
+def test_outbox_worker_crash_recovery_end_to_end(db_session: Session):
+    """Simulate worker-a crashing mid-processing; worker-b reaps and publishes after backoff."""
+    repo = OutboxRepository()
+    base_time = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+    user_id = uuid.uuid4()
+
+    repo.enqueue(
+        db_session,
+        DomainEvent(EventType.GOLD_GRANTED, user_id, "crash_test", {"amount": 75}),
+        max_attempts=3,
+        available_at=base_time,
+    )
+    db_session.commit()
+
+    # Worker A claims the event with a 10s lease and crashes before publishing
+    claimed = repo.claim_pending_batch(
+        db_session, limit=10, now=base_time, worker_id="worker-a", lease_seconds=10
+    )
+    db_session.commit()
+    assert len(claimed) == 1
+    event_id = claimed[0].id
+    assert claimed[0].locked_by == "worker-a"
+
+    worker_b = OutboxRelayService(
+        repository=repo, base_backoff_seconds=5, lease_seconds=30, worker_id="worker-b"
+    )
+
+    # Before lease expires: worker-b does nothing
+    early = worker_b.process_batch(db_session, now=base_time + timedelta(seconds=5))
+    assert early["claimed"] == 0
+    assert early["reaped_retried"] == 0
+
+    # At expiry (t+11s): worker-b reaps back to PENDING with 5s backoff
+    reap_pass = worker_b.process_batch(db_session, now=base_time + timedelta(seconds=11))
+    assert reap_pass["reaped_retried"] == 1
+    assert reap_pass["claimed"] == 0
+
+    # After backoff (t+17s): worker-b claims and publishes
+    published: list[DomainEvent] = []
+    with patch(
+        "app.services.outbox_relay_service.event_bus.publish",
+        side_effect=lambda _db, evt: published.append(evt),
+    ):
+        recover_pass = worker_b.process_batch(
+            db_session, now=base_time + timedelta(seconds=17)
+        )
+
+    assert recover_pass["claimed"] == 1
+    assert recover_pass["published"] == 1
+    assert len(published) == 1
+    assert published[0].data["amount"] == 75
+
+    final_row = db_session.get(OutboxEvent, event_id)
+    assert final_row is not None
+    assert final_row.status == OutboxStatus.PUBLISHED
+    assert final_row.attempts == 2
+    assert final_row.locked_by is None
+    assert final_row.lease_expires_at is None
+
+
+def test_outbox_fencing_prevents_stale_worker_overwrite(db_session: Session):
+    """A slow worker whose lease was reclaimed cannot overwrite the new owner's state."""
+    repo = OutboxRepository()
+    base_time = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+
+    record = repo.enqueue(
+        db_session,
+        DomainEvent(EventType.XP_EARNED, uuid.uuid4(), "fence_test", {"amount": 10}),
+        max_attempts=3,
+        available_at=base_time,
+    )
+    db_session.commit()
+
+    claimed = repo.claim_pending_batch(
+        db_session, limit=1, now=base_time, worker_id="slow-worker", lease_seconds=5
+    )
+    db_session.commit()
+    assert claimed[0].locked_by == "slow-worker"
+
+    # Lease expires and reaper releases it to PENDING
+    repo.reap_expired_leases(db_session, base_backoff_seconds=1, now=base_time + timedelta(seconds=6))
+    db_session.commit()
+
+    # Worker B reclaims the event
+    reclaimed = repo.claim_pending_batch(
+        db_session,
+        limit=1,
+        now=base_time + timedelta(seconds=8),
+        worker_id="fast-worker",
+        lease_seconds=30,
+    )
+    db_session.commit()
+    assert reclaimed[0].locked_by == "fast-worker"
+
+    # Slow worker tries to mark_published or mark_retry_or_failed -> fenced out
+    assert repo.mark_published(db_session, record, worker_id="slow-worker") is False
+    assert (
+        repo.mark_retry_or_failed(db_session, record, "stale err", worker_id="slow-worker")
+        is None
+    )
+    db_session.commit()
+
+    refreshed = db_session.get(OutboxEvent, record.id)
+    assert refreshed is not None
+    assert refreshed.status == OutboxStatus.PROCESSING
+    assert refreshed.locked_by == "fast-worker"

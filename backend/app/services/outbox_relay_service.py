@@ -1,6 +1,9 @@
 """Relay service that drains persisted outbox_events through the single EventBus (ADR-015)."""
 
 import logging
+import os
+import socket
+import uuid
 from datetime import datetime, timezone
 from typing import Dict
 
@@ -15,16 +18,24 @@ from app.repositories.outbox_repository import OutboxRepository
 logger = logging.getLogger(__name__)
 
 
+def default_worker_id() -> str:
+    return f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"[:100]
+
+
 class OutboxRelayService:
-    """Claims due outbox rows and dispatches them through ``app.core.events.event_bus``."""
+    """Claims due outbox rows, reaps expired leases, and dispatches via ``event_bus``."""
 
     def __init__(
         self,
         repository: OutboxRepository | None = None,
         base_backoff_seconds: int = 5,
+        lease_seconds: int = 60,
+        worker_id: str | None = None,
     ) -> None:
         self.repository = repository or OutboxRepository()
         self.base_backoff_seconds = base_backoff_seconds
+        self.lease_seconds = max(1, lease_seconds)
+        self.worker_id = (worker_id or default_worker_id())[:100]
 
     @staticmethod
     def reconstruct_event(record: OutboxEvent) -> DomainEvent:
@@ -45,36 +56,69 @@ class OutboxRelayService:
         batch_size: int = 50,
         now: datetime | None = None,
     ) -> Dict[str, int]:
-        """Claim a batch, release row locks immediately, and publish each event atomically."""
+        """Reap expired leases, claim due PENDING rows with a lease, and publish atomically."""
         current_time = now or datetime.now(timezone.utc)
-        records = self.repository.claim_pending_batch(
-            db, limit=batch_size, now=current_time
-        )
-        record_ids = [record.id for record in records]
-        if not record_ids:
-            return {"claimed": 0, "published": 0, "retried": 0, "failed": 0}
-
-        # Commit PROCESSING claim so SKIP LOCKED row locks are released promptly
-        db.commit()
-
         stats = {
-            "claimed": len(record_ids),
+            "claimed": 0,
             "published": 0,
             "retried": 0,
             "failed": 0,
+            "reaped_retried": 0,
+            "reaped_failed": 0,
         }
+
+        reaped = self.repository.reap_expired_leases(
+            db,
+            limit=batch_size,
+            base_backoff_seconds=self.base_backoff_seconds,
+            now=current_time,
+        )
+        stats["reaped_retried"] = reaped["reaped_retried"]
+        stats["reaped_failed"] = reaped["reaped_failed"]
+        if stats["reaped_retried"] or stats["reaped_failed"]:
+            db.commit()
+
+        records = self.repository.claim_pending_batch(
+            db,
+            limit=batch_size,
+            now=current_time,
+            worker_id=self.worker_id,
+            lease_seconds=self.lease_seconds,
+        )
+        record_ids = [record.id for record in records]
+        if not record_ids:
+            return stats
+
+        # Commit PROCESSING claim + lease so SKIP LOCKED row locks release promptly
+        db.commit()
+        stats["claimed"] = len(record_ids)
 
         for record_id in record_ids:
             record = db.get(OutboxEvent, record_id)
-            if record is None or record.status != OutboxStatus.PROCESSING:
+            if (
+                record is None
+                or record.status != OutboxStatus.PROCESSING
+                or record.locked_by != self.worker_id
+            ):
                 continue
 
             try:
                 event = self.reconstruct_event(record)
                 event_bus.publish(db, event)
-                self.repository.mark_published(db, record, now=current_time)
-                db.commit()
-                stats["published"] += 1
+                updated = self.repository.mark_published(
+                    db, record, now=current_time, worker_id=self.worker_id
+                )
+                if updated:
+                    db.commit()
+                    stats["published"] += 1
+                else:
+                    # Another worker reclaimed the expired lease while we were executing
+                    db.rollback()
+                    logger.warning(
+                        "Outbox lease lost before publish commit for event id=%s worker=%s",
+                        record_id,
+                        self.worker_id,
+                    )
             except Exception as exc:
                 # Roll back any partial subscriber writes before recording retry/failure state
                 db.rollback()
@@ -92,11 +136,15 @@ class OutboxRelayService:
                         exc,
                         base_backoff_seconds=self.base_backoff_seconds,
                         now=current_time,
+                        worker_id=self.worker_id,
                     )
-                    db.commit()
-                    if new_status == OutboxStatus.FAILED:
-                        stats["failed"] += 1
+                    if new_status is not None:
+                        db.commit()
+                        if new_status == OutboxStatus.FAILED:
+                            stats["failed"] += 1
+                        else:
+                            stats["retried"] += 1
                     else:
-                        stats["retried"] += 1
+                        db.rollback()
 
         return stats

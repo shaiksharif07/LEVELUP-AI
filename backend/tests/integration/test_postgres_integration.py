@@ -311,3 +311,124 @@ def test_pg_outbox_skip_locked_concurrent_claim(pg_session_factory):
         for row in rows:
             db.delete(row)
         db.commit()
+
+
+def test_pg_outbox_expired_lease_reap_concurrent_skip_locked(pg_session_factory):
+    """Prove concurrent PG15 reapers safely reclaim expired leases without touching active/published rows."""
+    from datetime import datetime, timedelta, timezone
+
+    marker = uuid.uuid4().hex
+    repo = OutboxRepository()
+    now = datetime.now(timezone.utc)
+    user_id = uuid.uuid4()
+    created_ids: list[uuid.UUID] = []
+
+    with pg_session_factory() as db:
+        for idx in range(4):
+            ev = repo.enqueue(
+                db,
+                DomainEvent(
+                    event_type=EventType.XP_EARNED,
+                    user_id=user_id,
+                    source="pg_lease_reap",
+                    data={"marker": marker, "idx": idx},
+                ),
+                max_attempts=3,
+                available_at=now - timedelta(minutes=5),
+            )
+            ev.status = OutboxStatus.PROCESSING
+            ev.attempts = 1
+            ev.locked_by = "crashed-pg-worker"
+            ev.locked_at = now - timedelta(minutes=3)
+            ev.lease_expires_at = now - timedelta(seconds=10)
+            created_ids.append(ev.id)
+
+        exhausted = repo.enqueue(
+            db,
+            DomainEvent(
+                event_type=EventType.XP_EARNED,
+                user_id=user_id,
+                source="pg_lease_exhausted",
+                data={"marker": marker},
+            ),
+            max_attempts=2,
+            available_at=now - timedelta(minutes=5),
+        )
+        exhausted.status = OutboxStatus.PROCESSING
+        exhausted.attempts = 2
+        exhausted.locked_by = "crashed-pg-worker"
+        exhausted.locked_at = now - timedelta(minutes=3)
+        exhausted.lease_expires_at = now - timedelta(seconds=10)
+        exhausted_id = exhausted.id
+        created_ids.append(exhausted_id)
+
+        active = repo.enqueue(
+            db,
+            DomainEvent(
+                event_type=EventType.XP_EARNED,
+                user_id=user_id,
+                source="pg_lease_active",
+                data={"marker": marker},
+            ),
+            max_attempts=3,
+            available_at=now - timedelta(minutes=1),
+        )
+        active.status = OutboxStatus.PROCESSING
+        active.attempts = 1
+        active.locked_by = "live-pg-worker"
+        active.locked_at = now - timedelta(seconds=5)
+        active.lease_expires_at = now + timedelta(minutes=5)
+        active_id = active.id
+        created_ids.append(active_id)
+
+        published = repo.enqueue(
+            db,
+            DomainEvent(
+                event_type=EventType.XP_EARNED,
+                user_id=user_id,
+                source="pg_lease_published",
+                data={"marker": marker},
+            ),
+            max_attempts=3,
+            available_at=now - timedelta(minutes=5),
+        )
+        published.status = OutboxStatus.PUBLISHED
+        published.attempts = 1
+        published.published_at = now - timedelta(minutes=4)
+        published.lease_expires_at = now - timedelta(minutes=3)
+        published_id = published.id
+        created_ids.append(published_id)
+
+        db.commit()
+
+    barrier = threading.Barrier(2)
+
+    def run_reaper(_idx: int) -> dict[str, int]:
+        barrier.wait()
+        with pg_session_factory() as session:
+            result = repo.reap_expired_leases(
+                session, limit=20, base_backoff_seconds=5, now=now
+            )
+            session.commit()
+            return result
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(run_reaper, range(2)))
+
+    assert sum(r["reaped_retried"] for r in results) == 4
+    assert sum(r["reaped_failed"] for r in results) == 1
+
+    with pg_session_factory() as db:
+        exhausted_row = db.get(OutboxEvent, exhausted_id)
+        active_row = db.get(OutboxEvent, active_id)
+        published_row = db.get(OutboxEvent, published_id)
+        assert exhausted_row is not None and exhausted_row.status == OutboxStatus.FAILED
+        assert active_row is not None and active_row.status == OutboxStatus.PROCESSING
+        assert active_row.locked_by == "live-pg-worker"
+        assert published_row is not None and published_row.status == OutboxStatus.PUBLISHED
+
+        for row_id in created_ids:
+            row = db.get(OutboxEvent, row_id)
+            if row is not None:
+                db.delete(row)
+        db.commit()

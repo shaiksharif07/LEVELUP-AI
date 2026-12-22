@@ -1,6 +1,6 @@
 # ADR-015: Transactional Outbox Pattern for Reliable Post-Commit Domain Events
 
-- **Status:** Implemented (feature-gated behind `OUTBOX_ENABLED=true`, Alembic revision `0002_add_outbox_events`)
+- **Status:** Implemented (feature-gated behind `OUTBOX_ENABLED=true`, Alembic revisions `0002_add_outbox_events` and `0003_add_outbox_lease_fields`)
 - **Date:** 2026-12-22
 - **Related:** `ADR-003-event-bus.md`, `ADR-009-event-ordering.md`, `ADR-010-idempotency.md`, `ADR-012-event-ownership-lifecycle.md`
 
@@ -38,9 +38,21 @@ Keep the existing single `DomainEvent` + `EventBus` architecture (do **not** int
 3. Run a relay loop inside the dedicated `app.scheduler.worker` process using PostgreSQL `SELECT ... FOR UPDATE SKIP LOCKED` to claim batches, publish through the existing `event_bus.publish(...)`, mark `PUBLISHED`, or schedule exponential backoff retries.
 4. Require all subscribers to remain idempotent (keyed on `outbox_events.id` / domain event ID).
 
-## Why Deferred
+## Lease Recovery & Fencing (`0003_add_outbox_lease_fields`)
 
-Implementing `FOR UPDATE SKIP LOCKED` polling safely requires live PostgreSQL 15 verification in CI. Because Docker/PostgreSQL is unavailable locally, this design is documented here with the CI PostgreSQL job and dedicated `app.scheduler.worker` already put in place as prerequisites.
+To recover safely if a relay worker crashes or hangs after claiming a row (`status = PROCESSING`):
+
+- `outbox_events` carries `locked_by` (`String(100)`), `locked_at` (`DateTime(timezone=True)`), and `lease_expires_at` (`DateTime(timezone=True)`, composite index `(status, lease_expires_at)`).
+- Every claim records a unique worker ID and `lease_expires_at = now + outbox_lease_seconds` (default `60s`).
+- Before claiming new `PENDING` rows, `OutboxRelayService.process_batch()` runs `OutboxRepository.reap_expired_leases()` using `SELECT ... FOR UPDATE SKIP LOCKED` on PostgreSQL:
+  - Active leases (`lease_expires_at > now`) and `PUBLISHED` rows are never touched.
+  - Expired leases with `attempts < max_attempts` clear lease metadata, move back to `PENDING`, and schedule exponential backoff (`available_at = now + backoff`).
+  - Expired leases with `attempts >= max_attempts` clear lease metadata and transition permanently to `FAILED`.
+- Publish and retry/failure updates are fenced with `WHERE id = :id AND status = 'PROCESSING' AND locked_by = :worker_id`, preventing a slow worker from overwriting state after another worker has reclaimed an expired lease.
+
+## Why Deferred *(Resolved)*
+
+Live PostgreSQL 15 CI verification passed on run `51126610410` (commit `a9c2c3258db1c6293297be04a50061d857ee8cf8`), including Alembic `0001 -> 0002 -> base -> head` and `FOR UPDATE SKIP LOCKED` concurrency testing. `OUTBOX_ENABLED` remains `false` by default until explicitly enabled per deployment.
 
 ## Consequences
 

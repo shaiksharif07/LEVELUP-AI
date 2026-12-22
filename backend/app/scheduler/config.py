@@ -12,6 +12,7 @@ class SchedulerSettings(BaseSettings):
     archive_after_days: int = 30
     outbox_poll_seconds: int = 5
     outbox_batch_size: int = 50
+    outbox_lease_seconds: int = 60
 
     class Config:
         env_prefix = "SCHEDULER_"

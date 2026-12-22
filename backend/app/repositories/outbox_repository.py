@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Dict, List
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.events.base_event import DomainEvent
@@ -68,9 +68,12 @@ class OutboxRepository:
         db: Session,
         limit: int = 50,
         now: datetime | None = None,
+        worker_id: str | None = None,
+        lease_seconds: int = 60,
     ) -> List[OutboxEvent]:
-        """Claim up to ``limit`` due PENDING events; uses SKIP LOCKED on PostgreSQL."""
+        """Claim up to ``limit`` due PENDING events with a lease; uses SKIP LOCKED on PostgreSQL."""
         current_time = now or datetime.now(timezone.utc)
+        lease_deadline = current_time + timedelta(seconds=max(1, lease_seconds))
         stmt = (
             select(OutboxEvent)
             .where(
@@ -85,23 +88,101 @@ class OutboxRepository:
             stmt = stmt.with_for_update(skip_locked=True)
 
         records = list(db.execute(stmt).scalars().all())
+        owner = worker_id[:100] if worker_id else None
         for record in records:
             record.status = OutboxStatus.PROCESSING
             record.attempts += 1
+            record.locked_by = owner
+            record.locked_at = current_time
+            record.lease_expires_at = lease_deadline
         if records:
             db.flush()
         return records
+
+    def reap_expired_leases(
+        self,
+        db: Session,
+        limit: int = 100,
+        base_backoff_seconds: int = 5,
+        now: datetime | None = None,
+    ) -> Dict[str, int]:
+        """Reclaim PROCESSING events whose lease has expired; uses SKIP LOCKED on PostgreSQL."""
+        current_time = now or datetime.now(timezone.utc)
+        stmt = (
+            select(OutboxEvent)
+            .where(
+                OutboxEvent.status == OutboxStatus.PROCESSING,
+                OutboxEvent.lease_expires_at.is_not(None),
+                OutboxEvent.lease_expires_at <= current_time,
+            )
+            .order_by(OutboxEvent.lease_expires_at.asc(), OutboxEvent.created_at.asc())
+            .limit(max(1, limit))
+        )
+        bind = db.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            stmt = stmt.with_for_update(skip_locked=True)
+
+        records = list(db.execute(stmt).scalars().all())
+        reaped = {"reaped_retried": 0, "reaped_failed": 0}
+        for record in records:
+            record.locked_by = None
+            record.locked_at = None
+            record.lease_expires_at = None
+            if record.attempts >= record.max_attempts:
+                record.status = OutboxStatus.FAILED
+                record.last_error = "Processing lease expired after max attempts."
+                reaped["reaped_failed"] += 1
+            else:
+                delay = min(
+                    base_backoff_seconds * (2 ** max(0, record.attempts - 1)),
+                    _MAX_BACKOFF_SECONDS,
+                )
+                record.status = OutboxStatus.PENDING
+                record.available_at = current_time + timedelta(seconds=delay)
+                record.last_error = "Processing lease expired; reclaimed for retry."
+                reaped["reaped_retried"] += 1
+        if records:
+            db.flush()
+        return reaped
 
     def mark_published(
         self,
         db: Session,
         record: OutboxEvent,
         now: datetime | None = None,
-    ) -> None:
+        worker_id: str | None = None,
+    ) -> bool:
+        """Transition PROCESSING -> PUBLISHED, fenced by ``worker_id`` when provided."""
+        published_at = now or datetime.now(timezone.utc)
+        if worker_id is not None:
+            stmt = (
+                update(OutboxEvent)
+                .where(
+                    OutboxEvent.id == record.id,
+                    OutboxEvent.status == OutboxStatus.PROCESSING,
+                    OutboxEvent.locked_by == worker_id[:100],
+                )
+                .values(
+                    status=OutboxStatus.PUBLISHED,
+                    published_at=published_at,
+                    last_error=None,
+                    locked_by=None,
+                    locked_at=None,
+                    lease_expires_at=None,
+                )
+            )
+            result = db.execute(stmt)
+            db.flush()
+            return bool(result.rowcount)  # type: ignore[attr-defined]
+
         record.status = OutboxStatus.PUBLISHED
-        record.published_at = now or datetime.now(timezone.utc)
+        record.published_at = published_at
         record.last_error = None
+        record.locked_by = None
+        record.locked_at = None
+        record.lease_expires_at = None
         db.flush()
+        return True
 
     def mark_retry_or_failed(
         self,
@@ -110,24 +191,52 @@ class OutboxRepository:
         error: Exception | str,
         base_backoff_seconds: int = 5,
         now: datetime | None = None,
-    ) -> OutboxStatus:
-        """Schedule exponential backoff retry or mark FAILED when max_attempts is reached."""
+        worker_id: str | None = None,
+    ) -> OutboxStatus | None:
+        """Schedule backoff retry or mark FAILED when max_attempts is reached (fenced)."""
         current_time = now or datetime.now(timezone.utc)
         message = str(error)[:_MAX_ERROR_LENGTH]
-        record.last_error = message
 
         if record.attempts >= record.max_attempts:
-            record.status = OutboxStatus.FAILED
+            next_status = OutboxStatus.FAILED
+            next_available = record.available_at
         else:
             delay = min(
                 base_backoff_seconds * (2 ** max(0, record.attempts - 1)),
                 _MAX_BACKOFF_SECONDS,
             )
-            record.status = OutboxStatus.PENDING
-            record.available_at = current_time + timedelta(seconds=delay)
+            next_status = OutboxStatus.PENDING
+            next_available = current_time + timedelta(seconds=delay)
 
+        if worker_id is not None:
+            stmt = (
+                update(OutboxEvent)
+                .where(
+                    OutboxEvent.id == record.id,
+                    OutboxEvent.status == OutboxStatus.PROCESSING,
+                    OutboxEvent.locked_by == worker_id[:100],
+                )
+                .values(
+                    status=next_status,
+                    available_at=next_available,
+                    last_error=message,
+                    locked_by=None,
+                    locked_at=None,
+                    lease_expires_at=None,
+                )
+            )
+            result = db.execute(stmt)
+            db.flush()
+            return next_status if bool(result.rowcount) else None  # type: ignore[attr-defined]
+
+        record.last_error = message
+        record.status = next_status
+        record.available_at = next_available
+        record.locked_by = None
+        record.locked_at = None
+        record.lease_expires_at = None
         db.flush()
-        return record.status
+        return next_status
 
     def count_by_status(self, db: Session) -> Dict[str, int]:
         rows = db.execute(

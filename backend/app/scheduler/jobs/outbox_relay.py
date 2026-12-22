@@ -32,9 +32,15 @@ class OutboxRelayJob(AbstractJob):
 
     def execute(self, ctx: JobContext) -> None:
         batch_size = int(getattr(ctx.settings, "outbox_batch_size", 50))
+        lease_seconds = int(getattr(ctx.settings, "outbox_lease_seconds", 60))
+        self._relay_service.lease_seconds = max(1, lease_seconds)
         with SessionLocal() as db:
             stats = self._relay_service.process_batch(db, batch_size=batch_size)
-        if stats["claimed"] > 0:
+        if (
+            stats["claimed"] > 0
+            or stats["reaped_retried"] > 0
+            or stats["reaped_failed"] > 0
+        ):
             ctx.logger.info(
                 "Outbox relay cycle completed.",
                 extra={"component": "outbox_relay", **stats},

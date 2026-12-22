@@ -2,7 +2,6 @@ import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
-import redis
 from fastapi import Depends, FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -16,6 +15,7 @@ from app.core.database import verify_db_connection
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging
 from app.core.middleware import register_middlewares
+from app.core.redis_client import close_redis_pool, init_redis_pool, ping_redis
 
 # Track application start time in UTC
 app_start_time = datetime.now(timezone.utc)
@@ -28,6 +28,9 @@ async def lifespan(app: FastAPI):
     # Fail fast on insecure secrets outside dev/test environments
     settings.validate_security_settings()
     logging.info("Starting up LEVELUP AI backend application...")
+
+    # Initialize shared Redis ConnectionPool (lazy socket creation — safe if Redis is temporarily down)
+    init_redis_pool()
 
     # Register event bus subscribers
     from app.core.events.subscribers import register_all_subscribers
@@ -47,6 +50,7 @@ async def lifespan(app: FastAPI):
     if scheduler_bootstrap is not None:
         scheduler_bootstrap.shutdown()
         logging.info("Background scheduler stopped.")
+    close_redis_pool()
     logging.info("Shutting down LEVELUP AI backend application...")
 
 
@@ -116,16 +120,8 @@ def health_check(db: Session = Depends(get_db)) -> HealthResponse:
     db_healthy = verify_db_connection(db)
     db_latency = (time.perf_counter() - start_db) * 1000 if db_healthy else None
 
-    # 2. Redis Connection check
-    start_redis = time.perf_counter()
-    try:
-        r = redis.from_url(settings.REDIS_URL, socket_connect_timeout=1)
-        r.ping()
-        redis_healthy = True
-        redis_latency = (time.perf_counter() - start_redis) * 1000
-    except Exception:
-        redis_healthy = False
-        redis_latency = None
+    # 2. Redis Connection check (shared pool)
+    redis_healthy, redis_latency = ping_redis()
 
     # Compute overall status
     overall_status = "healthy" if (db_healthy and redis_healthy) else "unhealthy"
@@ -172,12 +168,7 @@ def health_ready(db: Session = Depends(get_db)) -> JSONResponse:
     """
     db_healthy = verify_db_connection(db)
     
-    try:
-        r = redis.from_url(settings.REDIS_URL, socket_connect_timeout=1)
-        r.ping()
-        redis_healthy = True
-    except Exception:
-        redis_healthy = False
+    redis_healthy, _ = ping_redis()
         
     status_code = status.HTTP_200_OK if (db_healthy and redis_healthy) else status.HTTP_503_SERVICE_UNAVAILABLE
     return JSONResponse(
@@ -222,12 +213,7 @@ def health_cache() -> JSONResponse:
     """
     Detailed redis connection health check.
     """
-    try:
-        r = redis.from_url(settings.REDIS_URL, socket_connect_timeout=1)
-        r.ping()
-        redis_healthy = True
-    except Exception:
-        redis_healthy = False
+    redis_healthy, _ = ping_redis()
         
     status_code = status.HTTP_200_OK if redis_healthy else status.HTTP_503_SERVICE_UNAVAILABLE
     return JSONResponse(

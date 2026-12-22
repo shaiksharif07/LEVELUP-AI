@@ -39,7 +39,7 @@ def test_def12_rate_limiter_redis_and_bounded_fallback():
 
     limiter = rate_limit.RateLimiter(limit=2, window_seconds=60)
     with patch.object(rate_limit.settings, "ENV", "production"), patch.object(
-        rate_limit.redis, "from_url", side_effect=ConnectionError("no redis")
+        rate_limit, "get_redis_client", side_effect=ConnectionError("no redis")
     ):
         limiter(req)
         limiter(req)
@@ -58,7 +58,7 @@ def test_def12_rate_limiter_redis_and_bounded_fallback():
     mock_redis = MagicMock()
     mock_redis.pipeline.return_value = mock_pipe
     with patch.object(rate_limit.settings, "ENV", "production"), patch.object(
-        rate_limit.redis, "from_url", return_value=mock_redis
+        rate_limit, "get_redis_client", return_value=mock_redis
     ):
         limiter(req)
     assert len(_in_memory_limits) == 0

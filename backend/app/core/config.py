@@ -27,6 +27,9 @@ class Settings(BaseSettings):
 
     # Caching & Worker broker
     REDIS_URL: str = "redis://localhost:6379/0"
+    REDIS_MAX_CONNECTIONS: int = 20
+    REDIS_SOCKET_CONNECT_TIMEOUT: float = 0.5
+    REDIS_SOCKET_TIMEOUT: float = 0.5
 
     # Scheduler control (disabled by default to avoid duplicate jobs across multi-worker API servers)
     ENABLE_SCHEDULER: bool = False

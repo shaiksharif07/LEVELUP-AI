@@ -5,12 +5,12 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Dict
 
-import redis
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from jose import jwt
 
 from app.core.config import settings
+from app.core.redis_client import get_redis_client
 
 # Bounded in-memory revoked JTI fallback store: {jti: expiry_epoch}
 _revoked_jtis: Dict[str, float] = {}
@@ -40,7 +40,7 @@ def revoke_access_token_jti(jti: str, expires_at_epoch: float) -> None:
 
     if settings.ENV.strip().lower() not in ("test", "testing"):
         try:
-            client = redis.from_url(settings.REDIS_URL, socket_connect_timeout=0.5, socket_timeout=0.5)
+            client = get_redis_client()
             client.set(f"revoked_jti:{jti}", "1", ex=ttl)
             return
         except Exception:
@@ -55,7 +55,7 @@ def is_access_token_revoked(jti: str) -> bool:
     """Check whether a JWT access token JTI has been revoked."""
     if settings.ENV.strip().lower() not in ("test", "testing"):
         try:
-            client = redis.from_url(settings.REDIS_URL, socket_connect_timeout=0.5, socket_timeout=0.5)
+            client = get_redis_client()
             if client.exists(f"revoked_jti:{jti}"):
                 return True
             return False

@@ -4,11 +4,11 @@ import logging
 import time
 from typing import Dict, List
 
-import redis
 from fastapi import Request
 
 from app.core.config import settings
 from app.core.exceptions import RateLimitException
+from app.core.redis_client import get_redis_client
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ def _check_redis_limit(limit_key: str, limit: int, window_seconds: int) -> tuple
     if env in ("test", "testing"):
         return None
     try:
-        client = redis.from_url(settings.REDIS_URL, socket_connect_timeout=0.5, socket_timeout=0.5)
+        client = get_redis_client()
         pipe = client.pipeline()
         pipe.incr(limit_key)
         pipe.ttl(limit_key)

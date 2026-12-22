@@ -321,7 +321,7 @@ def test_pg_outbox_expired_lease_reap_concurrent_skip_locked(pg_session_factory)
     repo = OutboxRepository()
     now = datetime.now(timezone.utc)
     user_id = uuid.uuid4()
-    created_ids: list[uuid.UUID] = []
+    created_events: list[OutboxEvent] = []
 
     with pg_session_factory() as db:
         for idx in range(4):
@@ -341,7 +341,7 @@ def test_pg_outbox_expired_lease_reap_concurrent_skip_locked(pg_session_factory)
             ev.locked_by = "crashed-pg-worker"
             ev.locked_at = now - timedelta(minutes=3)
             ev.lease_expires_at = now - timedelta(seconds=10)
-            created_ids.append(ev.id)
+            created_events.append(ev)
 
         exhausted = repo.enqueue(
             db,
@@ -359,8 +359,7 @@ def test_pg_outbox_expired_lease_reap_concurrent_skip_locked(pg_session_factory)
         exhausted.locked_by = "crashed-pg-worker"
         exhausted.locked_at = now - timedelta(minutes=3)
         exhausted.lease_expires_at = now - timedelta(seconds=10)
-        exhausted_id = exhausted.id
-        created_ids.append(exhausted_id)
+        created_events.append(exhausted)
 
         active = repo.enqueue(
             db,
@@ -378,8 +377,7 @@ def test_pg_outbox_expired_lease_reap_concurrent_skip_locked(pg_session_factory)
         active.locked_by = "live-pg-worker"
         active.locked_at = now - timedelta(seconds=5)
         active.lease_expires_at = now + timedelta(minutes=5)
-        active_id = active.id
-        created_ids.append(active_id)
+        created_events.append(active)
 
         published = repo.enqueue(
             db,
@@ -396,10 +394,13 @@ def test_pg_outbox_expired_lease_reap_concurrent_skip_locked(pg_session_factory)
         published.attempts = 1
         published.published_at = now - timedelta(minutes=4)
         published.lease_expires_at = now - timedelta(minutes=3)
-        published_id = published.id
-        created_ids.append(published_id)
+        created_events.append(published)
 
         db.commit()
+        created_ids = [row.id for row in created_events]
+        exhausted_id = exhausted.id
+        active_id = active.id
+        published_id = published.id
 
     barrier = threading.Barrier(2)
 

@@ -2,14 +2,16 @@
 
 import logging
 from abc import ABC, abstractmethod
-from typing import Any, List
+from typing import TYPE_CHECKING, Any, List
 
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.events.event_bus import event_bus
 from app.core.shared.events.domain_event_collector import DomainEventCollector
-from app.repositories.outbox_repository import OutboxRepository
+
+if TYPE_CHECKING:
+    from app.repositories.outbox_repository import OutboxRepository
 
 logger = logging.getLogger(__name__)
 
@@ -67,13 +69,13 @@ class SQLAlchemyUnitOfWork(AbstractUnitOfWork):
         db: Session,
         event_collector: DomainEventCollector | None = None,
         use_outbox: bool | None = None,
-        outbox_repository: OutboxRepository | None = None,
+        outbox_repository: "OutboxRepository | None" = None,
     ) -> None:
         self.db = db
         self.event_collector = event_collector or DomainEventCollector()
         self.last_event_errors: List[Exception] = []
         self.use_outbox = settings.OUTBOX_ENABLED if use_outbox is None else use_outbox
-        self._outbox_repository = outbox_repository or OutboxRepository()
+        self._outbox_repository = outbox_repository
 
     def __enter__(self) -> "SQLAlchemyUnitOfWork":
         return self
@@ -89,6 +91,10 @@ class SQLAlchemyUnitOfWork(AbstractUnitOfWork):
         self.last_event_errors = []
 
         if self.use_outbox and events:
+            if self._outbox_repository is None:
+                from app.repositories.outbox_repository import OutboxRepository
+
+                self._outbox_repository = OutboxRepository()
             for event in events:
                 self._outbox_repository.enqueue(
                     self.db,

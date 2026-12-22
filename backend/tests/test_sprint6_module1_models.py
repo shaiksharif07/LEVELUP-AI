@@ -1,7 +1,20 @@
-from app.models.user import User, InventoryItem, ItemType
-from app.models.item import ItemCategory, ContainerType, ContainerVisibility, BoundStatus, ItemStats
+from app.models.equipment import (
+    Equipment,
+    EquipmentSlot,
+    HunterRank,
+    ItemTemplate,
+    Loadout,
+    Rarity,
+)
 from app.models.inventory import InventoryContainer, ItemAffix
-from app.models.equipment import ItemTemplate, Loadout, Equipment, EquipmentSlot, Rarity, HunterRank
+from app.models.item import (
+    BoundStatus,
+    ContainerType,
+    ContainerVisibility,
+    ItemCategory,
+    ItemStats,
+)
+from app.models.user import InventoryItem, ItemType, User
 
 
 def test_item_stats_value_object():

@@ -3,7 +3,10 @@
 from app.services.auth_service import AuthService
 from app.services.daily_reset_service import DailyResetService
 from app.services.dungeon_service import DungeonCommandService, DungeonQueryService
-from app.services.equipment_service import EquipmentCommandService, EquipmentQueryService
+from app.services.equipment_service import (
+    EquipmentCommandService,
+    EquipmentQueryService,
+)
 from app.services.gamification_service import DashboardService
 from app.services.hunter_attribute_service import HunterAttributeService
 from app.services.inventory_command_service import InventoryCommandService

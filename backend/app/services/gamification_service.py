@@ -1,23 +1,24 @@
-import uuid
 import logging
+import uuid
 from typing import Any
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.user import (
-    User,
-    HunterAttribute,
-    InventoryItem,
-    HunterAchievement,
-    Achievement,
-    HunterTimeline,
-    Notification,
-)
 from app.engines import (
     calculate_required_xp,
+    get_next_rank_progress,
     get_today_xp,
     resolve_rank,
-    get_next_rank_progress,
+)
+from app.models.user import (
+    Achievement,
+    HunterAchievement,
+    HunterAttribute,
+    HunterTimeline,
+    InventoryItem,
+    Notification,
+    User,
 )
 
 logger = logging.getLogger(__name__)

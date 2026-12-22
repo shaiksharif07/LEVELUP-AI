@@ -5,12 +5,17 @@ import uuid
 from typing import Dict, Optional
 
 from app.core.unit_of_work import AbstractUnitOfWork
-from app.engines.progression_engine import HunterProgressionUpdatePayload, ProgressionEngine
+from app.engines.progression_engine import (
+    HunterProgressionUpdatePayload,
+    ProgressionEngine,
+)
 from app.engines.stat_calculation_engine import StatCalculationEngine
 from app.models.hunter import AttributeType
 from app.models.user import Profile
 from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
-from app.repositories.hunter_attribute_repository import SQLAlchemyHunterAttributeRepository
+from app.repositories.hunter_attribute_repository import (
+    SQLAlchemyHunterAttributeRepository,
+)
 from app.repositories.title_repository import SQLAlchemyTitleRepository
 from app.services.equipment_service import EquipmentQueryService
 from app.services.level_service import LevelService

@@ -7,7 +7,11 @@ from typing import List, Optional
 from sqlalchemy import select
 
 from app.core.unit_of_work import AbstractUnitOfWork
-from app.models.achievement import AchievementCategory, AchievementModel, HunterAchievementProgress
+from app.models.achievement import (
+    AchievementCategory,
+    AchievementModel,
+    HunterAchievementProgress,
+)
 
 
 class AchievementRepository(ABC):

@@ -6,12 +6,19 @@ from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db
-from app.api.responses import map_domain_exception, standard_error_responses, success_envelope
+from app.api.responses import (
+    map_domain_exception,
+    standard_error_responses,
+    success_envelope,
+)
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
 from app.models.user import User
 from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
 from app.schemas.common import ApiEnvelope
-from app.schemas.equipment import ConsumableUsageResultSchema, UseConsumableByPathRequest
+from app.schemas.equipment import (
+    ConsumableUsageResultSchema,
+    UseConsumableByPathRequest,
+)
 from app.services.equipment_service import EquipmentCommandService
 
 router = APIRouter()

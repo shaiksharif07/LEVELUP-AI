@@ -1,14 +1,21 @@
 """Unit & Integration Test Suite for Sprint 6 - Module 2: Repositories."""
 
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
-from app.models.user import User, InventoryItem, ItemType
-from app.models.item import ItemCategory, ContainerType, BoundStatus
+from app.models.equipment import (
+    Equipment,
+    EquipmentSlot,
+    HunterRank,
+    ItemTemplate,
+    Loadout,
+    Rarity,
+)
 from app.models.inventory import InventoryContainer
-from app.models.equipment import ItemTemplate, Loadout, Equipment, EquipmentSlot, Rarity, HunterRank
-from app.repositories.item_repository import SQLAlchemyItemRepository
+from app.models.item import BoundStatus, ContainerType, ItemCategory
+from app.models.user import InventoryItem, ItemType, User
 from app.repositories.container_repository import SQLAlchemyContainerRepository
-from app.repositories.inventory_repository import SQLAlchemyInventoryRepository
 from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
+from app.repositories.inventory_repository import SQLAlchemyInventoryRepository
+from app.repositories.item_repository import SQLAlchemyItemRepository
 
 
 def test_item_repository_crud(db_session):

@@ -3,11 +3,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-
 from sqlalchemy import select
 
 from app.core.events import EventType
-
 from app.core.shared.results.engine_result import EngineResult
 from app.models.achievement import AchievementModel, HunterAchievementProgress
 
@@ -87,7 +85,12 @@ class AchievementEngine:
 
 def evaluate_rules(db: Any, user_id: Any) -> List[str]:
     """Backward compatibility helper evaluating achievements and granting rewards for unlocked ones."""
-    from app.models.user import Profile, Achievement, HunterAchievement, AchievementConditionType
+    from app.models.user import (
+        Achievement,
+        AchievementConditionType,
+        HunterAchievement,
+        Profile,
+    )
 
     profile = db.get(Profile, user_id)
     if not profile:

@@ -1,9 +1,12 @@
 """Dungeon Gate access policy inheriting from BasePolicy."""
 
 from typing import Dict, Optional
+
 from pydantic import BaseModel
 
-from app.core.shared.policies.access_decision import AccessDecision as SharedAccessDecision
+from app.core.shared.policies.access_decision import (
+    AccessDecision as SharedAccessDecision,
+)
 from app.core.shared.policies.base_policy import BasePolicy
 from app.models.dungeon import DungeonTemplate
 from app.models.user import HunterRank, Profile

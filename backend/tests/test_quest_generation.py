@@ -1,8 +1,16 @@
 from sqlalchemy import select
 
-from app.models.user import User, Profile
-from app.models.quest import QuestTemplate, QuestFrequency, QuestDomain, QuestClassification, QuestDifficulty, HunterQuest, QuestStatus
 from app.engines import QuestGenerationEngine
+from app.models.quest import (
+    HunterQuest,
+    QuestClassification,
+    QuestDifficulty,
+    QuestDomain,
+    QuestFrequency,
+    QuestStatus,
+    QuestTemplate,
+)
+from app.models.user import Profile, User
 
 
 def test_quest_generation_engine_compiles_and_generates(db_session) -> None:

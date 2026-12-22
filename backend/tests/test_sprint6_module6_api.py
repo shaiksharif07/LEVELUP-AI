@@ -1017,6 +1017,7 @@ def test_equipment_and_responses_error_mapping_edge_cases(client: TestClient, hu
 
     # Verify map_domain_exception handles ValueError semantics and masks internal errors
     from starlette.requests import Request
+
     from app.api.responses import map_domain_exception
 
     scope = {"type": "http", "method": "GET", "path": "/test", "headers": []}

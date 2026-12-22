@@ -1,7 +1,6 @@
 """FastAPI endpoints for Hunter Attributes, Skills, Titles, and Achievements."""
 
 from fastapi import APIRouter, Depends, HTTPException, status
-
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -9,8 +8,9 @@ from app.api.deps import get_current_user, get_db
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
 from app.models.hunter import AttributeType
 from app.models.user import User
-
-from app.repositories.hunter_attribute_repository import SQLAlchemyHunterAttributeRepository
+from app.repositories.hunter_attribute_repository import (
+    SQLAlchemyHunterAttributeRepository,
+)
 from app.repositories.skill_repository import SQLAlchemySkillRepository
 from app.repositories.title_repository import SQLAlchemyTitleRepository
 from app.schemas.hunter import AllocateAttributePointsRequest, HunterAttributesResponse
@@ -63,8 +63,9 @@ def spend_attributes_legacy(
         service.allocate_attribute_points(uow, current_user.id, req)
 
         # Sync legacy HunterAttribute rows if present
-        from app.models.user import HunterAttribute
         from sqlalchemy import select
+
+        from app.models.user import HunterAttribute
         for stat_enum, points in formatted_allocs.items():
             stmt = select(HunterAttribute).where(
                 HunterAttribute.profile_id == current_user.id,
@@ -123,8 +124,9 @@ def equip_title(
     service = TitleService(title_repository=SQLAlchemyTitleRepository())
     try:
         import uuid
-        from app.models.user import Profile
+
         from app.engines.power_engine import calculate_power_score
+        from app.models.user import Profile
         
         title_uuid = uuid.UUID(request.title_id)
         service.equip_title(uow, current_user.id, title_uuid)
@@ -152,9 +154,10 @@ def get_hunter_dashboard(
     db: Session = Depends(get_db),
 ):
     """Retrieve full dashboard overview for the authenticated hunter."""
-    from app.models.user import Profile, InventoryItem
-    from app.engines.rank_engine import get_next_rank_progress
     from sqlalchemy import select
+
+    from app.engines.rank_engine import get_next_rank_progress
+    from app.models.user import InventoryItem, Profile
 
     profile = db.get(Profile, current_user.id)
     if not profile:
@@ -180,8 +183,8 @@ def get_hunter_dashboard(
 
     next_progress = get_next_rank_progress(profile.power_score)
 
-    from app.models.user import HunterAttribute, HunterTimeline, Notification
     from app.engines.xp_engine import get_today_xp
+    from app.models.user import HunterAttribute, HunterTimeline, Notification
 
     attrs = db.execute(
         select(HunterAttribute).where(HunterAttribute.profile_id == current_user.id)

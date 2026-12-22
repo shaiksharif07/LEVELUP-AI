@@ -12,7 +12,7 @@ Covers Scenarios 1 through 8:
 """
 
 import uuid
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 from sqlalchemy import select
@@ -43,7 +43,6 @@ from app.models.user import (
 from app.repositories.skill_repository import SQLAlchemySkillRepository
 from app.services.daily_reset_service import DailyResetService
 from app.services.skill_service import SkillService
-
 
 # =====================================================================
 # HELPER SEED & AUTH FUNCTIONS

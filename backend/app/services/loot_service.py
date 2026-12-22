@@ -21,7 +21,7 @@ from app.policies.equipment_policy import EquipmentPolicy
 from app.repositories.equipment_repository import EquipmentRepository
 from app.repositories.loot_repository import LootRepository
 from app.schemas.equipment import LootDropItemSchema, LootDropResponse
-from app.schemas.loot import LootClaimResponse, LootRollResponse, LootRolledItemSchema
+from app.schemas.loot import LootClaimResponse, LootRolledItemSchema, LootRollResponse
 
 logger = logging.getLogger(__name__)
 

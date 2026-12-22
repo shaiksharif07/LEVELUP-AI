@@ -3,11 +3,14 @@
 import logging
 import uuid
 
-
 from app.core.unit_of_work import AbstractUnitOfWork
 from app.models.user import Profile
 from app.repositories.hunter_attribute_repository import HunterAttributeRepository
-from app.schemas.hunter import AllocateAttributePointsRequest, AttributeDetailSchema, HunterAttributesResponse
+from app.schemas.hunter import (
+    AllocateAttributePointsRequest,
+    AttributeDetailSchema,
+    HunterAttributesResponse,
+)
 
 logger = logging.getLogger(__name__)
 

@@ -1,15 +1,16 @@
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+
 import redis
-from fastapi import FastAPI, status, Depends
+from fastapi import Depends, FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.api.router import api_router
 from app.api.deps import get_db
+from app.api.router import api_router
 from app.core.config import settings
 from app.core.database import verify_db_connection
 from app.core.exceptions import register_exception_handlers

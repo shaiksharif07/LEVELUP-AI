@@ -2,6 +2,7 @@
 
 import uuid
 from typing import Dict, List
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.hunter import AttributeType

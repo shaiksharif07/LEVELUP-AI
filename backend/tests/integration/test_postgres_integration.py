@@ -12,14 +12,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 import app.models  # noqa: F401
-from app.core.database import Base
+from alembic import command
+from app.core.database import Base, normalize_database_url
 from app.core.exceptions import ConflictException
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
 from app.models.equipment import (
@@ -40,7 +40,7 @@ from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
 from app.repositories.loot_repository import SQLAlchemyLootRepository
 from app.services.loot_service import LootService
 
-TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL", "")
+TEST_DATABASE_URL = normalize_database_url(os.getenv("TEST_DATABASE_URL", ""))
 pytestmark = [
     pytest.mark.integration_postgres,
     pytest.mark.skipif(

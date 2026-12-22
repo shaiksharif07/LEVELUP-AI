@@ -43,7 +43,7 @@ services:
       - "8000:8000"
     environment:
       - ENV=development
-      - DATABASE_URL=postgresql://levelup_user:levelup_password@db:5432/levelup_db
+      - DATABASE_URL=postgresql+psycopg2://levelup_user:levelup_password@db:5432/levelup_db
       - REDIS_URL=redis://redis:6379/0
       - JWT_SECRET_KEY=SuperSecretJwtSigningKeyForDevelopmentPurposesOnly9876
       - ENABLE_SCHEDULER=false
@@ -65,7 +65,7 @@ services:
     command: ["python", "-m", "app.scheduler.worker"]
     environment:
       - ENV=development
-      - DATABASE_URL=postgresql://levelup_user:levelup_password@db:5432/levelup_db
+      - DATABASE_URL=postgresql+psycopg2://levelup_user:levelup_password@db:5432/levelup_db
       - REDIS_URL=redis://redis:6379/0
       - JWT_SECRET_KEY=SuperSecretJwtSigningKeyForDevelopmentPurposesOnly9876
       - LOG_LEVEL=INFO

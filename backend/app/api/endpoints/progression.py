@@ -9,9 +9,10 @@ from app.core.exceptions import AppException
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
 from app.engines.stat_calculation_engine import CalculatedStats, StatCalculationEngine
 from app.models.user import User, UserRole
-
 from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
-from app.repositories.hunter_attribute_repository import SQLAlchemyHunterAttributeRepository
+from app.repositories.hunter_attribute_repository import (
+    SQLAlchemyHunterAttributeRepository,
+)
 from app.repositories.title_repository import SQLAlchemyTitleRepository
 from app.services.equipment_service import EquipmentQueryService
 from app.services.progression_service import ProgressionService

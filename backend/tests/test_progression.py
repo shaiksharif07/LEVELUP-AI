@@ -2,22 +2,24 @@
 
 import uuid
 from typing import Dict
-from fastapi.testclient import TestClient
+
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.core.security import create_access_token, get_password_hash
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
 from app.engines.combat_engine import CombatEngine, CombatParticipant
 from app.engines.stat_calculation_engine import StatCalculationEngine
-
 from app.models.achievement import AchievementCategory, AchievementModel
 from app.models.hunter import AttributeType
 from app.models.skill import Skill, SkillCategory, SkillType
 from app.models.title import TitleModel
 from app.models.user import Profile, User, UserRole
 from app.repositories.achievement_repository import SQLAlchemyAchievementRepository
-from app.repositories.hunter_attribute_repository import SQLAlchemyHunterAttributeRepository
+from app.repositories.hunter_attribute_repository import (
+    SQLAlchemyHunterAttributeRepository,
+)
 from app.repositories.skill_repository import SQLAlchemySkillRepository
 from app.repositories.title_repository import SQLAlchemyTitleRepository
 from app.schemas.hunter import AllocateAttributePointsRequest

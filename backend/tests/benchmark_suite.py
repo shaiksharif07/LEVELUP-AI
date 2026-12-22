@@ -4,33 +4,41 @@ Measures p50, p95, p99 latencies, throughput (ops/sec), query counts, and memory
 across key engines, services, repositories, event bus, and API endpoints.
 """
 
-import sys
+import math
 import os
+import sys
 import time
 import tracemalloc
-import math
-from typing import Dict, List, Any
+from typing import Any, Dict, List
 
 sys.path.insert(0, os.path.abspath("."))
 
+from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import create_engine, event  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
 
-from app.main import app  # noqa: E402
 from app.api.deps import get_db  # noqa: E402
 from app.core.database import Base  # noqa: E402
-from app.core.unit_of_work import SQLAlchemyUnitOfWork  # noqa: E402
+from app.core.events.base_event import DomainEvent  # noqa: E402
 from app.core.events.event_bus import event_bus  # noqa: E402
 from app.core.events.event_types import EventType  # noqa: E402
-from app.core.events.base_event import DomainEvent  # noqa: E402
-from app.models.user import User, Profile, HunterAttribute  # noqa: E402
-from app.models.quest import QuestTemplate, QuestFrequency, QuestDomain, QuestClassification, QuestDifficulty  # noqa: E402
-from app.engines.quest_generation_engine import QuestGenerationEngine  # noqa: E402
+from app.core.unit_of_work import SQLAlchemyUnitOfWork  # noqa: E402
 from app.engines.combat_engine import CombatCalculator, CombatParticipant  # noqa: E402
+from app.engines.quest_generation_engine import QuestGenerationEngine  # noqa: E402
 from app.engines.reward_engine import award_gold  # noqa: E402
-from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository  # noqa: E402
+from app.main import app  # noqa: E402
+from app.models.quest import (  # noqa: E402
+    QuestClassification,
+    QuestDifficulty,
+    QuestDomain,
+    QuestFrequency,
+    QuestTemplate,
+)
+from app.models.user import HunterAttribute, Profile, User  # noqa: E402
+from app.repositories.equipment_repository import (
+    SQLAlchemyEquipmentRepository,  # noqa: E402
+)
 
 
 def percentile(data: List[float], pct: float) -> float:

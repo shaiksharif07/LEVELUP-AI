@@ -12,7 +12,10 @@ from app.models.equipment import EquipmentSlot, ItemTemplate, Rarity
 from app.models.inventory import InventoryContainer
 from app.models.item import ContainerType, ContainerVisibility, ItemCategory
 from app.models.user import HunterRank, InventoryItem, ItemType
-from app.repositories.container_repository import ContainerRepository, SQLAlchemyContainerRepository
+from app.repositories.container_repository import (
+    ContainerRepository,
+    SQLAlchemyContainerRepository,
+)
 from app.repositories.inventory_repository import SQLAlchemyInventoryRepository
 from app.repositories.item_repository import ItemRepository, SQLAlchemyItemRepository
 

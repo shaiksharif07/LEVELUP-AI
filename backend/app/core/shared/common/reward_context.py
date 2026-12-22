@@ -1,6 +1,7 @@
 """Structured reward context metadata model for calculative multipliers."""
 
 from typing import Any, Dict
+
 from pydantic import BaseModel, Field
 
 

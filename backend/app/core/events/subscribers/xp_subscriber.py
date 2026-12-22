@@ -1,9 +1,11 @@
 import logging
+
 from sqlalchemy.orm import Session
+
 from app.core.events.base_event import DomainEvent
-from app.core.events.event_types import EventType
 from app.core.events.event_bus import event_bus
-from app.engines import record_xp, process_level_up
+from app.core.events.event_types import EventType
+from app.engines import process_level_up, record_xp
 
 logger = logging.getLogger(__name__)
 

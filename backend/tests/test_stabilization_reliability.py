@@ -9,13 +9,23 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.rate_limit import _in_memory_limits, reset_rate_limits
-from app.core.security import get_password_hash, is_access_token_revoked, revoke_access_token_jti
+from app.core.security import (
+    get_password_hash,
+    is_access_token_revoked,
+    revoke_access_token_jti,
+)
 from app.engines.combat_engine import CombatEngine, CombatParticipant
 from app.engines.loot_engine import LootEngine
-from app.models.equipment import EquipmentSlot, ItemTemplate, LootDropRule, LootTable, Rarity
+from app.main import app
+from app.models.equipment import (
+    EquipmentSlot,
+    ItemTemplate,
+    LootDropRule,
+    LootTable,
+    Rarity,
+)
 from app.models.item import ItemCategory
 from app.models.user import HunterRank, ItemType, Profile, User, UserRole
-from app.main import app
 
 
 def test_def12_rate_limiter_redis_and_bounded_fallback():
@@ -33,11 +43,13 @@ def test_def12_rate_limiter_redis_and_bounded_fallback():
     ):
         limiter(req)
         limiter(req)
-        try:
+        import pytest
+
+        from app.core.exceptions import RateLimitException
+
+        with pytest.raises(RateLimitException) as exc_info:
             limiter(req)
-            assert False, "Expected RateLimitException"
-        except Exception as exc:
-            assert getattr(exc, "code", None) == "RATE_LIMIT_EXCEEDED"
+        assert exc_info.value.code == "RATE_LIMIT_EXCEEDED"
 
     # Verify Redis path returns allowed/denied without touching fallback dict
     reset_rate_limits()

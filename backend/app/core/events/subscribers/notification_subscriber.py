@@ -1,11 +1,13 @@
 import logging
 import uuid
+
 from sqlalchemy.orm import Session
+
 from app.core.events.base_event import DomainEvent
-from app.core.events.event_types import EventType
 from app.core.events.event_bus import event_bus
-from app.models.user import Notification
+from app.core.events.event_types import EventType
 from app.models.dungeon import DungeonRaid
+from app.models.user import Notification
 
 logger = logging.getLogger(__name__)
 

@@ -1,21 +1,24 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import select, or_, update, func
+
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.models.user import (
-    User,
-    UserRole,
+    AuditLog,
+    EmailVerificationToken,
+    HunterAttribute,
     HunterClass,
     HunterStatus,
-    Profile,
-    HunterAttribute,
-    Session as UserSession,
-    RefreshToken,
     LoginHistory,
-    EmailVerificationToken,
     PasswordResetToken,
-    AuditLog,
+    Profile,
+    RefreshToken,
+    User,
+    UserRole,
+)
+from app.models.user import (
+    Session as UserSession,
 )
 from app.schemas.user import UserRegister
 

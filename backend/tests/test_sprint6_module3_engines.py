@@ -1,14 +1,20 @@
 """Unit tests for Sprint 6 - Module 3: Pure Domain Engines."""
 
-from app.engines.inventory_engine import InventoryEngine
-from app.engines.equipment_engine import EquipmentEngine
-from app.engines.stacking_engine import StackingEngine
-from app.engines.weight_engine import WeightEngine, EncumbranceState
 from app.engines.durability_engine import DurabilityEngine
-from app.engines.loot_engine import LootEngine, LootContext, LootSource
-from app.models.user import InventoryItem, ItemType
+from app.engines.equipment_engine import EquipmentEngine
+from app.engines.inventory_engine import InventoryEngine
+from app.engines.loot_engine import LootContext, LootEngine, LootSource
+from app.engines.stacking_engine import StackingEngine
+from app.engines.weight_engine import EncumbranceState, WeightEngine
+from app.models.equipment import (
+    EquipmentSlot,
+    ItemTemplate,
+    LootDropRule,
+    LootTable,
+    Rarity,
+)
 from app.models.item import ItemCategory
-from app.models.equipment import EquipmentSlot, ItemTemplate, LootTable, LootDropRule, Rarity
+from app.models.user import InventoryItem, ItemType
 
 
 def test_inventory_engine():

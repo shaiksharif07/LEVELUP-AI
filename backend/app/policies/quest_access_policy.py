@@ -1,6 +1,7 @@
 """Quest access policy evaluating hunter eligibility for quest templates."""
 
 from typing import Any, Dict
+
 from app.core.shared.policies.access_decision import AccessDecision
 from app.core.shared.policies.base_policy import BasePolicy
 from app.models.quest import QuestTemplate

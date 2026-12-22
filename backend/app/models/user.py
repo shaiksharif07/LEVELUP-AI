@@ -1,8 +1,11 @@
 import uuid
-from datetime import date as python_date, datetime, timezone
+from datetime import date as python_date
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Optional
+
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     Date,
@@ -11,9 +14,10 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
-    JSON,
     String,
     UniqueConstraint,
+)
+from sqlalchemy import (
     Enum as SQLEnum,
 )
 from sqlalchemy.dialects.postgresql import UUID

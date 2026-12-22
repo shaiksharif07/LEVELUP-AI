@@ -2,12 +2,11 @@
 
 from unittest.mock import MagicMock
 
-
-from app.core.shared.results.engine_result import EngineResult
-from app.core.shared.policies.access_decision import AccessDecision
-from app.core.shared.policies.base_policy import BasePolicy
 from app.core.shared.common.reward_context import RewardContext
 from app.core.shared.events.domain_event_collector import DomainEventCollector
+from app.core.shared.policies.access_decision import AccessDecision
+from app.core.shared.policies.base_policy import BasePolicy
+from app.core.shared.results.engine_result import EngineResult
 from app.core.shared.scheduler.scheduler_job import JobContext, JobResult, SchedulerJob
 from app.core.shared.uow.unit_of_work import UnitOfWork
 

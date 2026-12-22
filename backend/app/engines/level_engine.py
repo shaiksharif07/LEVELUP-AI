@@ -5,10 +5,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
-
 from app.core.events import EventType
 from app.core.shared.results.engine_result import EngineResult
-
 
 MAX_HUNTER_LEVEL = 100
 STAT_POINTS_PER_LEVEL = 5

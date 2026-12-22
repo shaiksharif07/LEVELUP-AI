@@ -20,7 +20,9 @@ from app.models.hunter import AttributeType
 from app.models.user import HunterAttribute, InventoryItem, ItemType, Profile
 from app.policies.equipment_policy import EquipmentPolicy
 from app.repositories.equipment_repository import EquipmentRepository
-from app.repositories.hunter_attribute_repository import SQLAlchemyHunterAttributeRepository
+from app.repositories.hunter_attribute_repository import (
+    SQLAlchemyHunterAttributeRepository,
+)
 from app.schemas.equipment import (
     ConsumableUsageResultSchema,
     EquipmentStatsResponse,

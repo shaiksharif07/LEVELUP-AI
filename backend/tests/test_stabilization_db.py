@@ -5,14 +5,14 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import app.models  # noqa: F401
-from app.core.database import Base, create_db_engine
+from alembic import command
+from app.core.database import Base, create_db_engine, normalize_database_url
 from app.core.exceptions import ConflictException
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
 from app.models.equipment import (
@@ -232,5 +232,10 @@ def test_def11_sqlite_file_engine_creation(tmp_path: Path):
     with eng.connect() as conn:
         assert conn.exec_driver_sql("SELECT 1").scalar() == 1
     eng.dispose()
+    # Confirm PostgreSQL driver normalization always selects psycopg2
+    assert normalize_database_url("postgresql://u:p@h:5432/db") == "postgresql+psycopg2://u:p@h:5432/db"
+    assert normalize_database_url("postgres://u:p@h:5432/db") == "postgresql+psycopg2://u:p@h:5432/db"
+    assert normalize_database_url("postgresql+psycopg2://u:p@h:5432/db") == "postgresql+psycopg2://u:p@h:5432/db"
+    assert normalize_database_url("sqlite:///./local.db") == "sqlite:///./local.db"
     # Clean sanity check that standard create_engine import pattern still works
     assert create_engine is not None

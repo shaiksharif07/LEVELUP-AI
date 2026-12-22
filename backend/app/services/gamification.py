@@ -1,7 +1,9 @@
 import math
+
 from sqlalchemy.orm import Session
-from app.models.user import Profile
+
 from app.engines.power_engine import calculate_power_score
+from app.models.user import Profile
 
 
 def calculate_xp_for_level(level: int) -> int:

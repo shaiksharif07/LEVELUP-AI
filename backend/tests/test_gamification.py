@@ -1,19 +1,20 @@
 from datetime import date
+
 from fastapi import status
 from sqlalchemy import select
 
-from app.models.user import (
-    User,
-    Profile,
-    HunterAttribute,
-    ItemType,
-)
+from app.core.events.base_event import DomainEvent
+from app.core.events.event_bus import event_bus
+from app.core.events.event_types import EventType
 from app.engines.achievement_engine import seed_achievements
 from app.engines.power_engine import calculate_power_score
 from app.engines.system_engine import trigger_daily_reset
-from app.core.events.base_event import DomainEvent
-from app.core.events.event_types import EventType
-from app.core.events.event_bus import event_bus
+from app.models.user import (
+    HunterAttribute,
+    ItemType,
+    Profile,
+    User,
+)
 
 
 def test_seed_achievements_engine(db_session) -> None:
@@ -213,8 +214,8 @@ def test_system_engine_daily_resets(db_session) -> None:
     # Force date shift yesterday to trigger consecutive reset
     # (Engine triggers check and updates streak on day transition)
     # We will trigger the daily reset again simulating a new day date shift
-    from unittest.mock import patch
     import datetime
+    from unittest.mock import patch
     future_date = date.today() + datetime.timedelta(days=1)
     with patch("app.engines.system_engine.date") as mock_date:
         mock_date.today.return_value = future_date

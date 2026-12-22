@@ -1,15 +1,16 @@
 """Dungeon maintenance scheduler job implementation."""
 
 from typing import Any, Dict
-from sqlalchemy.orm import Session
+
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.core.shared.scheduler.scheduler_job import JobContext, JobResult, SchedulerJob
-from app.services.dungeon_service import DungeonMaintenanceService
-from app.repositories.dungeon_repository import SQLAlchemyDungeonRepository
-from app.repositories.dungeon_raid_repository import SQLAlchemyDungeonRaidRepository
-from app.engines.dungeon_engine import DungeonEngine
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
+from app.engines.dungeon_engine import DungeonEngine
+from app.repositories.dungeon_raid_repository import SQLAlchemyDungeonRaidRepository
+from app.repositories.dungeon_repository import SQLAlchemyDungeonRepository
+from app.services.dungeon_service import DungeonMaintenanceService
 
 
 class DungeonMaintenanceJob(SchedulerJob):

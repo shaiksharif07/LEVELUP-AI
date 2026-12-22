@@ -3,9 +3,9 @@ from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
-    get_db,
     get_auth_service,
     get_client_metadata,
+    get_db,
 )
 from app.core.rate_limit import RateLimiter
 from app.schemas.user import (
@@ -104,6 +104,7 @@ def logout(
         raw_access = authorization.split(" ", 1)[1].strip()
         try:
             from jose import jwt as jose_jwt
+
             from app.core.config import settings as app_settings
             from app.core.security import revoke_access_token_jti
 

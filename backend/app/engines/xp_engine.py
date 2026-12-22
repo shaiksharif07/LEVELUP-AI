@@ -1,9 +1,11 @@
 import math
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import select, func
+
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from app.models.user import XPHistory, Profile
+
+from app.models.user import Profile, XPHistory
 
 
 def calculate_required_xp(level: int) -> int:

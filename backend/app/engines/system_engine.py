@@ -1,8 +1,10 @@
 import uuid
-from datetime import datetime, timezone, date
+from datetime import date, datetime, timezone
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from app.models.user import Profile, DailyProgress
+
+from app.models.user import DailyProgress, Profile
 
 
 def trigger_daily_reset(db: Session, user_id: uuid.UUID) -> dict:

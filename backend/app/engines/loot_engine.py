@@ -3,7 +3,7 @@
 import random
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import List, Optional, Dict, Any
+from typing import Any, Dict, List, Optional
 
 from app.core.shared.results.engine_result import EngineResult
 from app.models.equipment import LootDropRule, LootTable, Rarity

@@ -1,7 +1,9 @@
 import uuid
-from sqlalchemy import select, func
+
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from app.models.user import Profile, HunterAttribute, InventoryItem
+
+from app.models.user import HunterAttribute, InventoryItem, Profile
 
 # Configurables weights for stats balancing
 POWER_WEIGHTS = {

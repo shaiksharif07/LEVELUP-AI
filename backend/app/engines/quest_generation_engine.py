@@ -1,25 +1,25 @@
-import uuid
 import logging
+import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from sqlalchemy import select, func
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.events import QuestGeneratedEvent, event_bus
 from app.models.quest import (
-    QuestTemplate,
+    HunterQuest,
     Quest,
     QuestCondition,
-    QuestReward,
-    HunterQuest,
     QuestFrequency,
-    QuestStatus,
+    QuestReward,
     QuestSource,
+    QuestStatus,
+    QuestTemplate,
     RewardType,
 )
 from app.models.user import Profile
-from app.core.events import event_bus, QuestGeneratedEvent
 
 logger = logging.getLogger(__name__)
 

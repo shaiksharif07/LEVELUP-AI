@@ -1,17 +1,27 @@
 """Integration and unit tests for Equipment Loadouts, Inventory, and Loot System."""
 
 import uuid
-from fastapi.testclient import TestClient
+
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.core.security import create_access_token, get_password_hash
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
-from app.models.equipment import EquipmentSlot, ItemTemplate, LootDropRule, LootTable, Rarity
+from app.models.equipment import (
+    EquipmentSlot,
+    ItemTemplate,
+    LootDropRule,
+    LootTable,
+    Rarity,
+)
 from app.models.user import HunterRank, InventoryItem, ItemType, Profile, User, UserRole
 from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
 from app.repositories.loot_repository import SQLAlchemyLootRepository
-from app.services.equipment_service import EquipmentCommandService, EquipmentQueryService
+from app.services.equipment_service import (
+    EquipmentCommandService,
+    EquipmentQueryService,
+)
 from app.services.loot_service import LootService
 
 

@@ -1,15 +1,16 @@
 import uuid
 from datetime import datetime, timezone
 from typing import List, Optional, Tuple
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.events.event_bus import event_bus
 from app.core.unit_of_work import AbstractUnitOfWork
 from app.engines.dungeon_engine import (
-    DungeonEngine,
     ActiveRaidExistsException,
     DungeonAccessDeniedException,
+    DungeonEngine,
 )
 from app.models.dungeon import (
     DungeonInstance,
@@ -17,7 +18,7 @@ from app.models.dungeon import (
     DungeonRaid,
     DungeonRaidStatus,
 )
-from app.models.user import Profile, HunterRank
+from app.models.user import HunterRank, Profile
 from app.policies.dungeon_access_policy import DungeonAccessPolicy
 from app.repositories.dungeon_raid_repository import DungeonRaidRepository
 from app.repositories.dungeon_repository import DungeonRepository

@@ -7,7 +7,6 @@ from app.core.shared.results.engine_result import EngineResult
 from app.models.equipment import EquipmentSlot
 from app.models.user import InventoryItem, ItemType
 
-
 VALID_SLOT_TYPES: Dict[EquipmentSlot, List[ItemType]] = {
     EquipmentSlot.WEAPON_MAIN: [ItemType.WEAPON],
     EquipmentSlot.WEAPON_OFF: [ItemType.WEAPON, ItemType.ARMOR],  # Shields / Offhand weapons

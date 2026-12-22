@@ -1,8 +1,10 @@
 import uuid
 from datetime import datetime, timezone
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from app.models.user import Profile, HunterAttribute
+
+from app.models.user import HunterAttribute, Profile
 
 
 def grow_attribute(

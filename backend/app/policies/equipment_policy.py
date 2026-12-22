@@ -1,6 +1,7 @@
 """Equipment access policy validating hunter eligibility to equip items."""
 
 from typing import Dict
+
 from app.core.shared.policies.access_decision import AccessDecision
 from app.core.shared.policies.base_policy import BasePolicy
 from app.models.user import HunterRank, InventoryItem, Profile

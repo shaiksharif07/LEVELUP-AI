@@ -1,6 +1,6 @@
 """Value Objects, Enums, and Core Types for Sprint 6 Inventory & Equipment 2.0."""
 
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import Any, Dict, Optional
 

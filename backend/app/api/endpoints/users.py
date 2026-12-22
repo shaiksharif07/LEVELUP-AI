@@ -1,18 +1,19 @@
 import uuid
+
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
-    get_current_user,
     RequireRole,
+    get_auth_service,
+    get_current_user,
     get_db,
     get_security_repository,
-    get_auth_service,
 )
 from app.core.exceptions import NotFoundException
 from app.models.user import User, UserRole
 from app.repositories.auth_repository import SecurityRepository
-from app.schemas.user import UserResponse, ChangePasswordRequest, SessionResponse
+from app.schemas.user import ChangePasswordRequest, SessionResponse, UserResponse
 from app.services.auth_service import AuthService
 
 router = APIRouter()

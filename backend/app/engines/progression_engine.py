@@ -4,7 +4,6 @@ import uuid
 from dataclasses import dataclass, field
 from typing import List
 
-
 from app.core.shared.results.engine_result import EngineResult
 from app.engines.level_engine import LevelProgressionPayload
 from app.engines.stat_calculation_engine import CalculatedStats

@@ -1,6 +1,7 @@
 """Crafting policy validating material requirements and level prerequisites."""
 
 from typing import Any, Dict, List
+
 from app.core.shared.policies.access_decision import AccessDecision
 from app.core.shared.policies.base_policy import BasePolicy
 from app.models.user import InventoryItem, Profile

@@ -1,6 +1,7 @@
 """Trading policy validating item tradeability and binding status."""
 
 from typing import Any
+
 from app.core.shared.policies.access_decision import AccessDecision
 from app.core.shared.policies.base_policy import BasePolicy
 from app.models.item import BoundStatus, ItemCategory

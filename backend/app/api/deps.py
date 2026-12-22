@@ -1,5 +1,6 @@
 import uuid
 from typing import Generator
+
 from fastapi import Depends, Request
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
@@ -10,7 +11,7 @@ from app.core.database import SessionLocal
 from app.core.exceptions import AuthenticationException, ForbiddenException
 from app.core.security import is_access_token_revoked
 from app.models.user import User, UserRole
-from app.repositories.auth_repository import UserRepository, SecurityRepository
+from app.repositories.auth_repository import SecurityRepository, UserRepository
 
 # Extract bearer token from authorization headers
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")

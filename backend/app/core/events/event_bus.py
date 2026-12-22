@@ -1,6 +1,8 @@
 import logging
 from typing import Callable, Dict, List
+
 from sqlalchemy.orm import Session
+
 from app.core.events.base_event import DomainEvent
 from app.core.events.event_types import EventType
 

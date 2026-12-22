@@ -7,7 +7,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db
-from app.api.responses import map_domain_exception, standard_error_responses, success_envelope
+from app.api.responses import (
+    map_domain_exception,
+    standard_error_responses,
+    success_envelope,
+)
 from app.core.exceptions import AppException
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
 from app.models.user import ItemType, User
@@ -15,9 +19,9 @@ from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
 from app.schemas.common import ApiEnvelope
 from app.schemas.equipment import (
     ConsumableUsageResultSchema,
-    EquipRequest,
     EquipmentStatsResponse,
     EquippedLoadoutResponse,
+    EquipRequest,
     InventoryItemSchema,
     LoadoutCreateRequest,
     LoadoutResponse,
@@ -27,7 +31,10 @@ from app.schemas.equipment import (
     UnequipRequest,
     UseConsumableRequest,
 )
-from app.services.equipment_service import EquipmentCommandService, EquipmentQueryService
+from app.services.equipment_service import (
+    EquipmentCommandService,
+    EquipmentQueryService,
+)
 
 router = APIRouter()
 

@@ -8,7 +8,7 @@ from sqlalchemy import engine_from_config, pool
 
 import app.models  # noqa: F401 - register all ORM models on Base.metadata
 from app.core.config import settings
-from app.core.database import Base
+from app.core.database import Base, normalize_database_url
 
 config = context.config
 
@@ -19,7 +19,7 @@ if config.config_file_name is not None:
 override_url = os.getenv("ALEMBIC_DATABASE_URL") or config.get_main_option("sqlalchemy.url")
 if not override_url or override_url.endswith("alembic_template.db"):
     override_url = settings.DATABASE_URL
-config.set_main_option("sqlalchemy.url", override_url)
+config.set_main_option("sqlalchemy.url", normalize_database_url(override_url))
 
 target_metadata = Base.metadata
 

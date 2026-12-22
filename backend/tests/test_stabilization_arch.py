@@ -17,8 +17,13 @@ from app.models.hunter import AttributeType
 from app.models.item import ItemCategory
 from app.models.user import HunterRank, InventoryItem, ItemType, Profile, User
 from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
-from app.repositories.hunter_attribute_repository import SQLAlchemyHunterAttributeRepository
-from app.services.equipment_service import EquipmentCommandService, EquipmentQueryService
+from app.repositories.hunter_attribute_repository import (
+    SQLAlchemyHunterAttributeRepository,
+)
+from app.services.equipment_service import (
+    EquipmentCommandService,
+    EquipmentQueryService,
+)
 from app.services.gamification import calculate_xp_for_level
 
 

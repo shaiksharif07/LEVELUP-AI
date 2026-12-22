@@ -15,11 +15,19 @@ from app.engines.durability_engine import DurabilityEngine
 from app.engines.inventory_engine import InventoryEngine
 from app.engines.stacking_engine import StackingEngine
 from app.models.inventory import InventoryContainer
-from app.models.item import BoundStatus, ContainerType, ContainerVisibility, ItemCategory
+from app.models.item import (
+    BoundStatus,
+    ContainerType,
+    ContainerVisibility,
+    ItemCategory,
+)
 from app.models.user import InventoryItem, ItemType
 from app.policies.inventory_capacity_policy import InventoryCapacityPolicy
 from app.policies.weight_limit_policy import WeightLimitPolicy
-from app.repositories.container_repository import ContainerRepository, SQLAlchemyContainerRepository
+from app.repositories.container_repository import (
+    ContainerRepository,
+    SQLAlchemyContainerRepository,
+)
 from app.repositories.inventory_repository import SQLAlchemyInventoryRepository
 
 logger = logging.getLogger(__name__)

@@ -490,7 +490,7 @@ def upgrade() -> None:
     sa.PrimaryKeyConstraint('id')
     )
     with op.batch_alter_table('dungeon_raids', schema=None) as batch_op:
-        batch_op.create_index('idx_active_raid_per_hunter', ['hunter_id'], unique=True, postgresql_where="status = 'ACTIVE'")
+        batch_op.create_index('idx_active_raid_per_hunter', ['hunter_id'], unique=True, postgresql_where=sa.text("status = 'ACTIVE'"))
 
     op.create_table('hunter_attributes',
     sa.Column('id', sa.UUID(), nullable=False),
@@ -735,7 +735,7 @@ def downgrade() -> None:
 
     op.drop_table('hunter_attributes')
     with op.batch_alter_table('dungeon_raids', schema=None) as batch_op:
-        batch_op.drop_index('idx_active_raid_per_hunter', postgresql_where="status = 'ACTIVE'")
+        batch_op.drop_index('idx_active_raid_per_hunter', postgresql_where=sa.text("status = 'ACTIVE'"))
 
     op.drop_table('dungeon_raids')
     op.drop_table('xp_history')
@@ -826,4 +826,37 @@ def downgrade() -> None:
     op.drop_table('dungeon_templates')
     op.drop_table('achievements')
     op.drop_table('achievement_catalog')
+
+    # PostgreSQL does not auto-drop named ENUM types when dropping tables.
+    # Clean them up so `downgrade base && upgrade head` stays reproducible on PG 15.
+    if op.get_bind().dialect.name == "postgresql":
+        for enum_name in (
+            "achievementcategory",
+            "achievementconditiontype",
+            "attributetype",
+            "boundstatus",
+            "containertype",
+            "containervisibility",
+            "dungeoninstancestatus",
+            "dungeonraidstatus",
+            "equipmentslot",
+            "hunterclass",
+            "hunterrank",
+            "hunterstatus",
+            "itemcategory",
+            "itemtype",
+            "questclassification",
+            "questdifficulty",
+            "questdomain",
+            "questfrequency",
+            "questsource",
+            "queststatus",
+            "rarity",
+            "rewardtype",
+            "skillcategory",
+            "skilltype",
+            "timelineeventtype",
+            "userrole",
+        ):
+            op.execute(sa.text(f"DROP TYPE IF EXISTS {enum_name}"))
     # ### end Alembic commands ###

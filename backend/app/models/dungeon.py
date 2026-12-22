@@ -12,6 +12,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    text,
 )
 from sqlalchemy import Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import UUID
@@ -143,6 +144,6 @@ class DungeonRaid(Base):
             "idx_active_raid_per_hunter",
             "hunter_id",
             unique=True,
-            postgresql_where="status = 'ACTIVE'",
+            postgresql_where=text("status = 'ACTIVE'"),
         ),
     )

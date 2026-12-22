@@ -35,6 +35,7 @@ def redis_client():
 
 def test_redis_rate_limiter_cross_worker_expiry_and_recovery(redis_client):
     """Verify shared Redis rate limits, TTL expiry, and fallback recovery across independent workers."""
+    rate_limit.reset_rate_limits()
     unique_path = f"/redis-cert/{uuid.uuid4().hex[:8]}"
     req = MagicMock()
     req.client.host = "203.0.113.10"

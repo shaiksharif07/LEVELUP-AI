@@ -1,0 +1,258 @@
+"""PostgreSQL 15 integration & concurrency certification tests.
+
+Requires a live PostgreSQL instance via TEST_DATABASE_URL (e.g.
+postgresql://levelup_user:levelup_password@localhost:5432/levelup_db).
+Run with: pytest -m integration_postgres
+"""
+
+import os
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import sessionmaker
+
+import app.models  # noqa: F401
+from app.core.database import Base
+from app.core.exceptions import ConflictException
+from app.core.unit_of_work import SQLAlchemyUnitOfWork
+from app.models.equipment import (
+    Equipment,
+    EquipmentSlot,
+    ItemTemplate,
+    Loadout,
+    LootClaim,
+    LootDropRule,
+    LootTable,
+    Rarity,
+)
+from app.models.hunter import AttributeType, HunterAttributeModel
+from app.models.inventory import InventoryContainer
+from app.models.item import ContainerType, ContainerVisibility, ItemCategory
+from app.models.user import HunterRank, InventoryItem, ItemType, Profile, User
+from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
+from app.repositories.loot_repository import SQLAlchemyLootRepository
+from app.services.loot_service import LootService
+
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL", "")
+pytestmark = [
+    pytest.mark.integration_postgres,
+    pytest.mark.skipif(
+        not TEST_DATABASE_URL.startswith("postgresql"),
+        reason="PostgreSQL instance not configured (set TEST_DATABASE_URL=postgresql://...).",
+    ),
+]
+
+
+@pytest.fixture(scope="module")
+def pg_engine():
+    engine = create_engine(TEST_DATABASE_URL, pool_pre_ping=True, pool_size=10, max_overflow=10)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT 1")).scalar() == 1
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture(scope="module")
+def pg_migrated(pg_engine):
+    backend_dir = Path(__file__).resolve().parent.parent.parent
+    cfg = Config(str(backend_dir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", TEST_DATABASE_URL)
+
+    command.upgrade(cfg, "head")
+    yield cfg
+    # Full round-trip verification: downgrade & re-upgrade clean schema
+    command.downgrade(cfg, "base")
+    command.upgrade(cfg, "head")
+
+
+@pytest.fixture
+def pg_session_factory(pg_engine, pg_migrated):
+    return sessionmaker(bind=pg_engine, autocommit=False, autoflush=False)
+
+
+def _create_user_and_profile(db) -> User:
+    suffix = uuid.uuid4().hex[:8]
+    user = User(
+        username=f"pg_{suffix}",
+        email=f"pg_{suffix}@levelup.ai",
+        hashed_password="hashed_password",
+    )
+    db.add(user)
+    db.flush()
+    db.add(Profile(user_id=user.id, level=10, power_score=1500, gold=100))
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def test_pg_schema_and_all_44_tables_created(pg_engine, pg_migrated):
+    table_names = set(inspect(pg_engine).get_table_names()) - {"alembic_version"}
+    assert table_names == set(Base.metadata.tables.keys())
+    assert len(table_names) == 44
+
+
+def test_pg_constraints_and_rollback(pg_session_factory):
+    with pg_session_factory() as db:
+        user = _create_user_and_profile(db)
+
+        # Negative quantity check constraint enforced by PostgreSQL
+        db.add(
+            InventoryItem(
+                user_id=user.id,
+                item_name="Invalid Qty",
+                item_type=ItemType.WEAPON,
+                category=ItemCategory.WEAPON,
+                quantity=-1,
+            )
+        )
+        with pytest.raises(IntegrityError):
+            db.flush()
+        db.rollback()
+
+        # Attribute uniqueness enforced by PostgreSQL
+        db.add(HunterAttributeModel(user_id=user.id, attribute_type=AttributeType.STRENGTH))
+        db.flush()
+        db.add(HunterAttributeModel(user_id=user.id, attribute_type=AttributeType.STRENGTH))
+        with pytest.raises(IntegrityError):
+            db.flush()
+        db.rollback()
+
+
+def test_pg_container_delete_sets_null_preserving_items(pg_session_factory):
+    with pg_session_factory() as db:
+        user = _create_user_and_profile(db)
+        container = InventoryContainer(
+            owner_id=user.id,
+            name="PG Vault",
+            container_type=ContainerType.VAULT,
+            visibility=ContainerVisibility.PRIVATE,
+        )
+        db.add(container)
+        db.flush()
+
+        item = InventoryItem(
+            user_id=user.id,
+            container_id=container.id,
+            item_name="Preserved Blade",
+            item_type=ItemType.WEAPON,
+            category=ItemCategory.WEAPON,
+            quantity=1,
+        )
+        db.add(item)
+        db.commit()
+
+        item_id = item.id
+        db.delete(container)
+        db.commit()
+
+        reloaded = db.get(InventoryItem, item_id)
+        assert reloaded is not None
+        assert reloaded.container_id is None
+        assert reloaded.user_id == user.id
+
+
+def test_pg_concurrent_duplicate_loot_claims_grant_once(pg_session_factory):
+    """Prove via PostgreSQL UNIQUE(user_id, idempotency_key) that concurrent claims grant exactly once."""
+    with pg_session_factory() as db:
+        user = _create_user_and_profile(db)
+        tpl = ItemTemplate(
+            name=f"PG Fang {uuid.uuid4().hex[:6]}",
+            description="Race test item",
+            category=ItemCategory.WEAPON,
+            item_type=ItemType.WEAPON,
+            rarity=Rarity.RARE,
+            slot=EquipmentSlot.WEAPON_MAIN,
+            rank_requirement=HunterRank.E,
+            level_requirement=1,
+        )
+        tbl = LootTable(name=f"PG Table {uuid.uuid4().hex[:6]}", rank_requirement=HunterRank.E)
+        db.add_all([tpl, tbl])
+        db.flush()
+        db.add(
+            LootDropRule(
+                loot_table_id=tbl.id,
+                item_template_id=tpl.id,
+                drop_chance=1.0,
+                min_quantity=1,
+                max_quantity=1,
+            )
+        )
+        db.commit()
+        user_id = user.id
+        table_id = tbl.id
+
+    workers = 6
+    idempotency_key = f"pg-race-{uuid.uuid4().hex}"
+    barrier = threading.Barrier(workers)
+
+    def attempt_claim(_idx: int) -> str:
+        barrier.wait()
+        with pg_session_factory() as session:
+            uow = SQLAlchemyUnitOfWork(session)
+            svc = LootService(
+                loot_repository=SQLAlchemyLootRepository(),
+                equipment_repository=SQLAlchemyEquipmentRepository(),
+            )
+            try:
+                svc.claim_loot(uow, user_id, table_id, idempotency_key=idempotency_key)
+                return "claimed"
+            except ConflictException:
+                return "conflict"
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        outcomes = list(pool.map(attempt_claim, range(workers)))
+
+    assert outcomes.count("claimed") == 1
+    assert outcomes.count("conflict") == workers - 1
+
+    with pg_session_factory() as db:
+        claims = db.execute(
+            select(LootClaim).where(
+                LootClaim.user_id == user_id,
+                LootClaim.idempotency_key == idempotency_key,
+            )
+        ).scalars().all()
+        items = db.execute(
+            select(InventoryItem).where(InventoryItem.user_id == user_id)
+        ).scalars().all()
+        assert len(claims) == 1
+        assert len(items) == 1
+
+
+def test_pg_concurrent_equipment_slot_uniqueness(pg_session_factory):
+    """Prove PostgreSQL UNIQUE(user_id, loadout_id, slot) prevents duplicate slot rows."""
+    with pg_session_factory() as db:
+        user = _create_user_and_profile(db)
+        loadout = Loadout(user_id=user.id, name="PG Main", is_default=True)
+        db.add(loadout)
+        db.commit()
+        user_id = user.id
+        loadout_id = loadout.id
+
+    workers = 4
+    barrier = threading.Barrier(workers)
+
+    def insert_slot(_idx: int) -> str:
+        barrier.wait()
+        with pg_session_factory() as session:
+            session.add(Equipment(user_id=user_id, loadout_id=loadout_id, slot=EquipmentSlot.WEAPON_MAIN))
+            try:
+                session.commit()
+                return "ok"
+            except IntegrityError:
+                session.rollback()
+                return "conflict"
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        outcomes = list(pool.map(insert_slot, range(workers)))
+
+    assert outcomes.count("ok") == 1
+    assert outcomes.count("conflict") == workers - 1

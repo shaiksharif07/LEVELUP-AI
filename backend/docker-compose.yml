@@ -42,12 +42,33 @@ services:
     ports:
       - "8000:8000"
     environment:
+      - ENV=development
       - DATABASE_URL=postgresql://levelup_user:levelup_password@db:5432/levelup_db
       - REDIS_URL=redis://redis:6379/0
       - JWT_SECRET_KEY=SuperSecretJwtSigningKeyForDevelopmentPurposesOnly9876
+      - ENABLE_SCHEDULER=false
       - ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173,http://localhost:8000
       - LOG_LEVEL=INFO
       - DEBUG=true
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: levelup-scheduler
+    restart: always
+    command: ["python", "-m", "app.scheduler.worker"]
+    environment:
+      - ENV=development
+      - DATABASE_URL=postgresql://levelup_user:levelup_password@db:5432/levelup_db
+      - REDIS_URL=redis://redis:6379/0
+      - JWT_SECRET_KEY=SuperSecretJwtSigningKeyForDevelopmentPurposesOnly9876
+      - LOG_LEVEL=INFO
     depends_on:
       db:
         condition: service_healthy

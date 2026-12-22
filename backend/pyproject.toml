@@ -22,4 +22,7 @@ venv = "venv"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
-asyncio_mode = "auto"
+markers = [
+    "integration_postgres: requires a live PostgreSQL 15 instance (TEST_DATABASE_URL)",
+    "integration_redis: requires a live Redis 7 instance (TEST_REDIS_URL)",
+]

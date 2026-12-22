@@ -1,5 +1,6 @@
-"""SQLAlchemy Unit of Work implementation with post-commit event dispatch."""
+"""Authoritative SQLAlchemy Unit of Work with predictable post-commit event dispatch."""
 
+import logging
 from abc import ABC, abstractmethod
 from typing import Any, List
 
@@ -8,10 +9,13 @@ from sqlalchemy.orm import Session
 from app.core.events.event_bus import event_bus
 from app.core.shared.events.domain_event_collector import DomainEventCollector
 
+logger = logging.getLogger(__name__)
+
 
 class AbstractUnitOfWork(ABC):
     db: Session
     event_collector: DomainEventCollector
+    last_event_errors: List[Exception]
 
     @abstractmethod
     def __enter__(self) -> "AbstractUnitOfWork":
@@ -47,9 +51,19 @@ class AbstractUnitOfWork(ABC):
 
 
 class SQLAlchemyUnitOfWork(AbstractUnitOfWork):
-    def __init__(self, db: Session, event_collector: DomainEventCollector | None = None):
+    """
+    Single authoritative Unit of Work implementation for LEVELUP AI.
+
+    Database commit always executes atomically first. Once committed, staged
+    domain events are dispatched sequentially; handler errors are logged and
+    recorded on ``last_event_errors`` without falsely rolling back or implying
+    that the already-committed database transaction was undone.
+    """
+
+    def __init__(self, db: Session, event_collector: DomainEventCollector | None = None) -> None:
         self.db = db
         self.event_collector = event_collector or DomainEventCollector()
+        self.last_event_errors: List[Exception] = []
 
     def __enter__(self) -> "SQLAlchemyUnitOfWork":
         return self
@@ -62,12 +76,21 @@ class SQLAlchemyUnitOfWork(AbstractUnitOfWork):
 
     def commit(self) -> None:
         events = self.event_collector.clear()
+        self.last_event_errors = []
         self.db.commit()
         for event in events:
-            event_bus.publish(self.db, event)
+            try:
+                event_bus.publish(self.db, event)
+            except Exception as exc:
+                self.last_event_errors.append(exc)
+                logger.exception(
+                    "Post-commit event dispatch failed for %s; database commit remains durable.",
+                    type(event).__name__,
+                )
 
     def rollback(self) -> None:
         self.event_collector.clear()
+        self.last_event_errors = []
         self.db.rollback()
 
     def flush(self) -> None:
@@ -75,3 +98,7 @@ class SQLAlchemyUnitOfWork(AbstractUnitOfWork):
 
     def refresh(self, entity: Any) -> None:
         self.db.refresh(entity)
+
+
+# Backward-compatible alias for shared imports
+UnitOfWork = SQLAlchemyUnitOfWork

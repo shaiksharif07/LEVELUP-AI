@@ -16,9 +16,11 @@ from app.core.unit_of_work import AbstractUnitOfWork
 from app.engines.durability_engine import DurabilityEngine
 from app.engines.equipment_engine import EquipmentEngine
 from app.models.equipment import ConsumableEffectType, Equipment, EquipmentSlot, Loadout
+from app.models.hunter import AttributeType
 from app.models.user import HunterAttribute, InventoryItem, ItemType, Profile
 from app.policies.equipment_policy import EquipmentPolicy
 from app.repositories.equipment_repository import EquipmentRepository
+from app.repositories.hunter_attribute_repository import SQLAlchemyHunterAttributeRepository
 from app.schemas.equipment import (
     ConsumableUsageResultSchema,
     EquipmentStatsResponse,
@@ -65,9 +67,18 @@ class EquipmentCommandService:
         if not isinstance(req_attrs, dict) or not req_attrs:
             return
 
-        stmt = select(HunterAttribute).where(HunterAttribute.profile_id == user_id)
-        attr_rows = uow.db.execute(stmt).scalars().all()
-        user_attrs = {row.name.lower(): row.current_value for row in attr_rows}
+        # Read canonical hunter_attribute_records first (DEF-09), falling back to legacy table
+        attr_repo = SQLAlchemyHunterAttributeRepository()
+        canonical_rows = attr_repo.list_attributes_for_user(uow, user_id)
+        user_attrs = {rec.attribute_type.value.lower(): rec.final_value for rec in canonical_rows}
+
+        legacy_rows = uow.db.execute(
+            select(HunterAttribute).where(HunterAttribute.profile_id == user_id)
+        ).scalars().all()
+        for row in legacy_rows:
+            key = row.name.lower()
+            if key not in user_attrs or row.current_value > user_attrs[key]:
+                user_attrs[key] = row.current_value
 
         for stat_name, required_value in req_attrs.items():
             if not isinstance(required_value, (int, float)):
@@ -117,8 +128,10 @@ class EquipmentCommandService:
         if not profile:
             raise NotFoundException("Hunter profile not found.", code="PROFILE_NOT_FOUND")
 
+        sync_global = True
         if loadout_id is not None:
-            self._get_owned_loadout(uow, user_id, loadout_id)
+            loadout = self._get_owned_loadout(uow, user_id, loadout_id)
+            sync_global = bool(loadout.is_default)
 
         item = self.equipment_repository.get_item_by_id(uow, item_id)
         if not item:
@@ -143,11 +156,12 @@ class EquipmentCommandService:
             uow, user_id, slot, loadout_id=loadout_id
         )
 
-        # Delegate state transition to EquipmentEngine
+        # Delegate state transition to EquipmentEngine (do not overwrite global item flags for non-default loadouts)
         result = self.engine.equip_item(
             item=item,
             target_slot=slot,
             currently_equipped_in_slot=currently_in_slot,
+            sync_global_state=sync_global,
         )
 
         if not result.success or not result.data:
@@ -201,7 +215,9 @@ class EquipmentCommandService:
             equipped_items = self.equipment_repository.list_equipped_items(
                 uow, user_id, loadout_id=loadout_id
             )
-            cumulative_stats = self.engine.calculate_cumulative_stats(equipped_items)
+            cumulative_stats = self.engine.calculate_cumulative_stats(
+                equipped_items, trust_list=(loadout_id is not None)
+            )
             return SwapEquipmentResponse(
                 slot=slot,
                 equipped_item=InventoryItemSchema.model_validate(equipped_item),
@@ -223,8 +239,10 @@ class EquipmentCommandService:
     ) -> InventoryItem:
         """Unequip an item from an assigned equipment slot."""
         with uow:
+            sync_global = True
             if loadout_id is not None:
-                self._get_owned_loadout(uow, user_id, loadout_id)
+                loadout = self._get_owned_loadout(uow, user_id, loadout_id)
+                sync_global = bool(loadout.is_default)
 
             currently_in_slot = self.equipment_repository.get_equipped_item_in_slot(
                 uow, user_id, slot, loadout_id=loadout_id
@@ -235,7 +253,7 @@ class EquipmentCommandService:
                     code="SLOT_EMPTY",
                 )
 
-            result = self.engine.unequip_item(currently_in_slot)
+            result = self.engine.unequip_item(currently_in_slot, sync_global_state=sync_global)
             if not result.success or not result.data:
                 raise ConflictException(
                     result.primary_error or "Failed to unequip item.",
@@ -356,10 +374,24 @@ class EquipmentCommandService:
             else:
                 self.equipment_repository.save_inventory_item(uow, item)
 
-            # Apply effect to Hunter Attribute row if applicable
+            # Apply effect to canonical hunter_attribute_records (DEF-09)
             profile = uow.db.get(Profile, user_id)
             if profile:
-                target_stat_name = props.get("stat_name", "strength")
+                target_stat_name = str(props.get("stat_name", "strength")).lower()
+                try:
+                    attr_enum = AttributeType(target_stat_name)
+                    attr_repo = SQLAlchemyHunterAttributeRepository()
+                    canonical_attr = attr_repo.get_attribute(uow, user_id, attr_enum)
+                    if not canonical_attr:
+                        attr_repo.initialize_default_attributes(uow, user_id)
+                        canonical_attr = attr_repo.get_attribute(uow, user_id, attr_enum)
+                    if canonical_attr:
+                        canonical_attr.buff_bonus += effect_amount
+                        attr_repo.save_attribute(uow, canonical_attr)
+                except ValueError:
+                    pass
+
+                # Sync legacy HunterAttribute row if present for Release 1 compatibility
                 stmt = select(HunterAttribute).where(
                     HunterAttribute.profile_id == user_id,
                     HunterAttribute.name == target_stat_name,
@@ -412,6 +444,34 @@ class EquipmentQueryService:
             slot_details.append(EquippedItemSlotDetail(slot=slot_enum, item=item_schema))
         return slot_details
 
+    def _build_slot_details_for_loadout(
+        self, uow: AbstractUnitOfWork, user_id: uuid.UUID, loadout_id: uuid.UUID
+    ) -> Tuple[List[EquippedItemSlotDetail], List[InventoryItem]]:
+        stmt = select(Equipment).where(
+            Equipment.user_id == user_id,
+            Equipment.loadout_id == loadout_id,
+        )
+        eq_rows = uow.db.execute(stmt).scalars().all()
+        by_slot: Dict[str, InventoryItem] = {}
+        items: List[InventoryItem] = []
+        for eq in eq_rows:
+            if eq.inventory_item_id:
+                item = self.equipment_repository.get_item_by_id(uow, eq.inventory_item_id)
+                if item:
+                    by_slot[eq.slot.value] = item
+                    items.append(item)
+
+        slot_details = [
+            EquippedItemSlotDetail(
+                slot=slot_enum,
+                item=InventoryItemSchema.model_validate(by_slot[slot_enum.value])
+                if slot_enum.value in by_slot
+                else None,
+            )
+            for slot_enum in EquipmentSlot
+        ]
+        return slot_details, items
+
     def get_equipped_loadout(
         self, uow: AbstractUnitOfWork, user_id: uuid.UUID, loadout_id: Optional[uuid.UUID] = None
     ) -> EquippedLoadoutResponse:
@@ -422,12 +482,13 @@ class EquipmentQueryService:
                 raise NotFoundException("Loadout not found.", code="LOADOUT_NOT_FOUND")
             if loadout.user_id != user_id:
                 raise ForbiddenException("You do not have permission to access this loadout.", code="LOADOUT_ACCESS_DENIED")
+            slot_details, equipped_items = self._build_slot_details_for_loadout(uow, user_id, loadout_id)
+            cumulative_stats = self.engine.calculate_cumulative_stats(equipped_items, trust_list=True)
+        else:
+            equipped_items = self.equipment_repository.list_equipped_items(uow, user_id)
+            slot_details = self._build_slot_details(equipped_items)
+            cumulative_stats = self.engine.calculate_cumulative_stats(equipped_items)
 
-        equipped_items = self.equipment_repository.list_equipped_items(
-            uow, user_id, loadout_id=loadout_id
-        )
-        slot_details = self._build_slot_details(equipped_items)
-        cumulative_stats = self.engine.calculate_cumulative_stats(equipped_items)
         total_power = cumulative_stats.get("power", 0)
 
         return EquippedLoadoutResponse(
@@ -444,15 +505,15 @@ class EquipmentQueryService:
         loadouts = self.equipment_repository.list_user_loadouts(uow, user_id)
         responses: List[LoadoutResponse] = []
         for ld in loadouts:
-            items = self.equipment_repository.list_equipped_items(uow, user_id, loadout_id=ld.id)
-            stats = self.engine.calculate_cumulative_stats(items)
+            slot_details, items = self._build_slot_details_for_loadout(uow, user_id, ld.id)
+            stats = self.engine.calculate_cumulative_stats(items, trust_list=True)
             responses.append(
                 LoadoutResponse(
                     id=ld.id,
                     user_id=ld.user_id,
                     name=ld.name,
                     is_default=ld.is_default,
-                    equipped_items=self._build_slot_details(items),
+                    equipped_items=slot_details,
                     total_equipment_power=stats.get("power", 0),
                     created_at=ld.created_at,
                     updated_at=ld.updated_at,
@@ -467,7 +528,9 @@ class EquipmentQueryService:
         equipped_items = self.equipment_repository.list_equipped_items(
             uow, user_id, loadout_id=loadout_id
         )
-        cumulative_stats = self.engine.calculate_cumulative_stats(equipped_items)
+        cumulative_stats = self.engine.calculate_cumulative_stats(
+            equipped_items, trust_list=(loadout_id is not None)
+        )
         total_power = cumulative_stats.get("power", 0)
 
         effective_power = 0

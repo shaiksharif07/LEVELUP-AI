@@ -108,9 +108,11 @@ class SQLAlchemyUnitOfWork(AbstractUnitOfWork):
         for event in events:
             try:
                 event_bus.publish(self.db, event)
-                self.db.commit()
+                if isinstance(self.db, Session) and self.db.in_transaction():
+                    self.db.commit()
             except Exception as exc:
-                self.db.rollback()
+                if isinstance(self.db, Session) and self.db.in_transaction():
+                    self.db.rollback()
                 self.last_event_errors.append(exc)
                 logger.exception(
                     "Post-commit event dispatch failed for %s; database commit remains durable.",

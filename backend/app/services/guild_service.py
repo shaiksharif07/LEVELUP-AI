@@ -579,7 +579,12 @@ class GuildService:
                     event_type=EventType.GUILD_DISBANDED,
                     user_id=actor_id,
                     source="GuildService",
-                    data={"guild_id": str(guild.id), "members_released": len(member_ids)},
+                    data={
+                        "guild_id": str(guild.id),
+                        "guild_name": guild.name,
+                        "members_released": len(member_ids),
+                        "member_ids": [str(mid) for mid in member_ids],
+                    },
                 )
             )
             return _to_guild_schema(guild, member_count=0)

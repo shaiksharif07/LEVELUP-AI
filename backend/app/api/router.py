@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.api.endpoints import (
+    activity,
     auth,
     consumables,
     containers,
@@ -12,6 +13,7 @@ from app.api.endpoints import (
     inventory,
     items,
     loot,
+    notifications,
     observability,
     progression,
     quests,
@@ -40,5 +42,7 @@ api_router.include_router(social.players_router, prefix="/players", tags=["Playe
 api_router.include_router(social.friends_router, prefix="/friends", tags=["Friendships"])
 api_router.include_router(social.blocks_router, prefix="/blocks", tags=["Blocking"])
 api_router.include_router(guilds.router, prefix="/guilds", tags=["Guilds"])
+api_router.include_router(notifications.router, prefix="/notifications", tags=["Notifications"])
+api_router.include_router(activity.router, prefix="/activity", tags=["Activity Feed"])
 api_router.include_router(observability.router, prefix="/observability", tags=["Observability"])
 api_router.include_router(progression.router, prefix="/progression", tags=["Hunter Progression"])

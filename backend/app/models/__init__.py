@@ -3,6 +3,11 @@ from app.models.achievement import (
     AchievementModel,
     HunterAchievementProgress,
 )
+from app.models.activity import (
+    ActivityCategory,
+    ActivityEvent,
+    NotificationCategory,
+)
 from app.models.dungeon import (
     DungeonInstance,
     DungeonInstanceStatus,
@@ -197,4 +202,7 @@ __all__ = [
     "Guild",
     "GuildMembership",
     "GuildInvitation",
+    "NotificationCategory",
+    "ActivityCategory",
+    "ActivityEvent",
 ]

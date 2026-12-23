@@ -165,11 +165,29 @@ All social DTOs strictly omit emails, password hashes, tokens, and internal secu
 **Account Deletion Retention Policy**
 Deleting a user who leads an active guild automatically promotes the longest-tenured `OFFICER` (else longest-tenured `MEMBER`) to `LEADER`, or soft-disbands the guild if empty. `guilds.leader_id` and `guild_invitations.inviter_id` use `ON DELETE SET NULL`.
 
+### 3.11 Notifications & Activity Feed (Sprint 7 Module 5)
+
+Persistent, idempotent notifications and privacy-aware activity milestones processed at-least-once through the existing `EventBus` and `OutboxRelayService` (`source_event_id` unique constraints with savepoint-safe duplicate handling prevent duplicate records across retries and worker restarts).
+
+**Notifications (`/api/v1/notifications`)** — categories: `SYSTEM`, `SOCIAL`, `GUILD`, `PROGRESSION`, `DUNGEON`
+- `GET /api/v1/notifications?category=&is_read=&include_archived=false&page=1&page_size=20` — Paginated inbox
+- `GET /api/v1/notifications/unread-count` — Unread non-archived count
+- `POST /api/v1/notifications/read-all` — Bulk mark unread non-archived notifications as read
+- `POST /api/v1/notifications/{notification_id}/read` — Mark individual notification as read
+- `POST /api/v1/notifications/{notification_id}/archive` — Soft-archive notification
+- `DELETE /api/v1/notifications/{notification_id}` — Permanently delete owned notification
+
+**Activity Feed (`/api/v1/activity`)** — categories: `SOCIAL`, `GUILD`, `PROGRESSION`
+- `GET /api/v1/activity?category=&guild_id=&page=1&page_size=20` — Personalized feed respecting active accounts, blocks (both directions), event visibility, and current `Profile.profile_visibility`
+- `GET /api/v1/activity/me?category=&page=1&page_size=20` — Authenticated player's activity timeline
+- `GET /api/v1/activity/players/{user_id}?category=&page=1&page_size=20` — Player activity timeline (privacy & block filtered)
+- `GET /api/v1/activity/guilds/{guild_id}?page=1&page_size=20` — Guild activity feed (private guilds restricted to members)
+
 ---
 
 ## 4. Database Migrations & Deployment Notes
 
-- **Alembic Migrations:** Run `alembic upgrade head` from `backend/` (revisions `0001_initial_schema` → `0009_add_social_and_guilds`; `53` tables including `loot_claims`, `outbox_events`, `trades`, `gold_ledger`, `friend_requests`, `friendships`, `player_blocks`, `guilds`, `guild_memberships`, and `guild_invitations`). `0009` guards downgrade against populated social/guild tables.
+- **Alembic Migrations:** Run `alembic upgrade head` from `backend/` (revisions `0001_initial_schema` → `0010_add_notifications_and_activity`; `54` tables including `loot_claims`, `outbox_events`, `trades`, `gold_ledger`, `friend_requests`, `friendships`, `player_blocks`, `guilds`, `guild_memberships`, `guild_invitations`, and `activity_events`). `0009` and `0010` guard downgrade against populated data.
 - **Redis Pooling:** Shared thread-safe `ConnectionPool` configured via `REDIS_URL`, `REDIS_MAX_CONNECTIONS` (default `20`), `REDIS_SOCKET_CONNECT_TIMEOUT` (default `0.5s`), and `REDIS_SOCKET_TIMEOUT` (default `0.5s`), gracefully disconnected on shutdown.
 - **Transactional Outbox (`ADR-015`):** Controlled by `OUTBOX_ENABLED` (default `false` for synchronous compatibility) and `OUTBOX_MAX_ATTEMPTS` (default `5`). When enabled, events persist atomically with business state and are relayed via `FOR UPDATE SKIP LOCKED` with lease recovery and worker fencing inside `python -m app.scheduler.worker`.
 - **Scheduler:** Disabled by default (`ENABLE_SCHEDULER=false`) to prevent duplicate jobs across multi-worker API deployments. Enable on the dedicated scheduler worker process.

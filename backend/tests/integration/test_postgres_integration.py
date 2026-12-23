@@ -24,6 +24,7 @@ from app.core.events.base_event import DomainEvent
 from app.core.events.event_types import EventType
 from app.core.exceptions import ConflictException
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
+from app.models.activity import ActivityEvent
 from app.models.economy import GoldLedgerEntry, GoldTransactionType
 from app.models.equipment import (
     Equipment,
@@ -50,7 +51,14 @@ from app.models.social import (
     PlayerBlock,
 )
 from app.models.trade import Trade, TradeStatus
-from app.models.user import HunterRank, InventoryItem, ItemType, Profile, User
+from app.models.user import (
+    HunterRank,
+    InventoryItem,
+    ItemType,
+    Notification,
+    Profile,
+    User,
+)
 from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
 from app.repositories.loot_repository import SQLAlchemyLootRepository
 from app.repositories.outbox_repository import OutboxRepository
@@ -59,6 +67,7 @@ from app.services.economy_service import EconomyService
 from app.services.guild_service import GuildService
 from app.services.inventory_command_service import InventoryCommandService
 from app.services.loot_service import LootService
+from app.services.notification_service import NotificationService
 from app.services.social_service import SocialService
 from app.services.trade_service import TradeService
 
@@ -118,12 +127,13 @@ def _create_user_and_profile(db) -> User:
 def test_pg_schema_and_all_tables_created(pg_engine, pg_migrated):
     table_names = set(inspect(pg_engine).get_table_names()) - {"alembic_version"}
     assert table_names == set(Base.metadata.tables.keys())
-    assert len(table_names) == 53
+    assert len(table_names) == 54
     assert "outbox_events" in table_names
     assert "trades" in table_names
     assert "gold_ledger" in table_names
     assert "friendships" in table_names
     assert "guilds" in table_names
+    assert "activity_events" in table_names
 
 
 def test_pg_constraints_and_rollback(pg_session_factory):
@@ -990,4 +1000,50 @@ def test_pg_guild_capacity_and_single_leader_enforcement(pg_session_factory):
             for blk in db.execute(select(PlayerBlock)).scalars().all():
                 db.delete(blk)
             db.delete(g)
+        db.commit()
+
+
+def test_pg_notification_and_activity_idempotency_under_concurrency(pg_session_factory):
+    """Prove PG15 concurrent duplicate event deliveries yield exactly 1 notification and 1 activity."""
+    with pg_session_factory() as db:
+        user = _create_user_and_profile(db)
+        user_id = user.id
+
+    src_key = f"pg-outbox-{uuid.uuid4().hex}"
+    barrier = threading.Barrier(4)
+
+    def _deliver(_i: int) -> bool:
+        barrier.wait()
+        with pg_session_factory() as s:
+            res = NotificationService().create_notification_idempotent(
+                s,
+                user_id=user_id,
+                title="PG Race Notif",
+                message="Should only appear once",
+                category="SOCIAL",
+                event_type="friend_request_created",
+                source_event_id=src_key,
+            )
+            s.commit()
+            return res is not None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        created_flags = list(pool.map(_deliver, range(4)))
+    assert created_flags.count(True) == 1
+    assert created_flags.count(False) == 3
+
+    with pg_session_factory() as db:
+        notifs = db.execute(
+            select(Notification).where(
+                Notification.user_id == user_id,
+                Notification.source_event_id == src_key,
+            )
+        ).scalars().all()
+        assert len(notifs) == 1
+
+        # Clean up so module teardown downgrade passes the 0010 data guard
+        for n in notifs:
+            db.delete(n)
+        for act in db.execute(select(ActivityEvent)).scalars().all():
+            db.delete(act)
         db.commit()

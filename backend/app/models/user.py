@@ -144,7 +144,10 @@ class User(Base):
         "DailyProgress", back_populates="user", cascade="all, delete-orphan"
     )
     notifications: Mapped[list["Notification"]] = relationship(
-        "Notification", back_populates="user", cascade="all, delete-orphan"
+        "Notification",
+        back_populates="user",
+        cascade="all, delete-orphan",
+        foreign_keys="[Notification.user_id]",
     )
 
 
@@ -449,22 +452,70 @@ class DailyProgress(Base):
 
 class Notification(Base):
     __tablename__ = "notifications"
+    __table_args__ = (
+        CheckConstraint(
+            "category IN ('SYSTEM', 'SOCIAL', 'GUILD', 'PROGRESSION', 'DUNGEON')",
+            name="ck_notification_category_valid",
+        ),
+        UniqueConstraint(
+            "user_id",
+            "source_event_id",
+            name="uq_notification_user_source_event",
+        ),
+        Index(
+            "ix_notifications_user_read_archived_created",
+            "user_id",
+            "is_read",
+            "is_archived",
+            "created_at",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
     title: Mapped[str] = mapped_column(String(100), nullable=False)
     message: Mapped[str] = mapped_column(String(255), nullable=False)
+    category: Mapped[str] = mapped_column(
+        String(32), default="SYSTEM", nullable=False, index=True
+    )
+    event_type: Mapped[Optional[str]] = mapped_column(
+        String(80), nullable=True, index=True
+    )
+    actor_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    payload: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    source_event_id: Mapped[Optional[str]] = mapped_column(
+        String(128), nullable=True
+    )
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    read_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    is_archived: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False, index=True
+    )
+    archived_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
     )
 
     # Relationships
-    user: Mapped["User"] = relationship("User", back_populates="notifications")
+    user: Mapped["User"] = relationship(
+        "User", back_populates="notifications", foreign_keys=[user_id]
+    )
 
 
 class Session(Base):

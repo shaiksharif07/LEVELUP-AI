@@ -1,6 +1,6 @@
 """extend notifications and add activity_events table (Sprint 7 Module 5)
 
-Revision ID: 0010_add_notifications_and_activity
+Revision ID: 0010_notifications_and_activity
 Revises: 0009_add_social_and_guilds
 Create Date: 2026-12-23 15:25:00.000000
 
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0010_add_notifications_and_activity"
+revision: str = "0010_notifications_and_activity"
 down_revision: Union[str, None] = "0009_add_social_and_guilds"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
@@ -131,7 +131,7 @@ def downgrade() -> None:
     )
     if act_count > 0:
         raise RuntimeError(
-            f"Cannot safely downgrade 0010_add_notifications_and_activity: "
+            f"Cannot safely downgrade 0010_notifications_and_activity: "
             f"activity_events contains {act_count} row(s). Export or archive before downgrading."
         )
     notif_ext_count = int(
@@ -150,7 +150,7 @@ def downgrade() -> None:
     )
     if notif_ext_count > 0:
         raise RuntimeError(
-            f"Cannot safely downgrade 0010_add_notifications_and_activity: "
+            f"Cannot safely downgrade 0010_notifications_and_activity: "
             f"{notif_ext_count} notification(s) contain idempotency or archival state. "
             "Export or archive before downgrading."
         )

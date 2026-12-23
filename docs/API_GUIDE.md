@@ -187,7 +187,7 @@ Persistent, idempotent notifications and privacy-aware activity milestones proce
 
 ## 4. Database Migrations & Deployment Notes
 
-- **Alembic Migrations:** Run `alembic upgrade head` from `backend/` (revisions `0001_initial_schema` → `0010_add_notifications_and_activity`; `54` tables including `loot_claims`, `outbox_events`, `trades`, `gold_ledger`, `friend_requests`, `friendships`, `player_blocks`, `guilds`, `guild_memberships`, `guild_invitations`, and `activity_events`). `0009` and `0010` guard downgrade against populated data.
+- **Alembic Migrations:** Run `alembic upgrade head` from `backend/` (revisions `0001_initial_schema` → `0010_notifications_and_activity`; `54` tables including `loot_claims`, `outbox_events`, `trades`, `gold_ledger`, `friend_requests`, `friendships`, `player_blocks`, `guilds`, `guild_memberships`, `guild_invitations`, and `activity_events`). `0009` and `0010` guard downgrade against populated data.
 - **Redis Pooling:** Shared thread-safe `ConnectionPool` configured via `REDIS_URL`, `REDIS_MAX_CONNECTIONS` (default `20`), `REDIS_SOCKET_CONNECT_TIMEOUT` (default `0.5s`), and `REDIS_SOCKET_TIMEOUT` (default `0.5s`), gracefully disconnected on shutdown.
 - **Transactional Outbox (`ADR-015`):** Controlled by `OUTBOX_ENABLED` (default `false` for synchronous compatibility) and `OUTBOX_MAX_ATTEMPTS` (default `5`). When enabled, events persist atomically with business state and are relayed via `FOR UPDATE SKIP LOCKED` with lease recovery and worker fencing inside `python -m app.scheduler.worker`.
 - **Scheduler:** Disabled by default (`ENABLE_SCHEDULER=false`) to prevent duplicate jobs across multi-worker API deployments. Enable on the dedicated scheduler worker process.

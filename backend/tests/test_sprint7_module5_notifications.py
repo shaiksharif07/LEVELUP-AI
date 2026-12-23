@@ -369,11 +369,11 @@ def test_sqlite_migration_0010_upgrade_and_safe_downgrade_guard(tmp_path: Path):
     cfg.set_main_option("sqlalchemy.url", db_url)
 
     command.upgrade(cfg, "0009_add_social_and_guilds")
-    command.upgrade(cfg, "0010_add_notifications_and_activity")
+    command.upgrade(cfg, "0010_notifications_and_activity")
 
     # Empty tables downgrade cleanly
     command.downgrade(cfg, "0009_add_social_and_guilds")
-    command.upgrade(cfg, "0010_add_notifications_and_activity")
+    command.upgrade(cfg, "0010_notifications_and_activity")
 
     eng = create_engine(db_url)
     factory = sessionmaker(bind=eng)
@@ -391,7 +391,7 @@ def test_sqlite_migration_0010_upgrade_and_safe_downgrade_guard(tmp_path: Path):
             db.commit()
 
         with pytest.raises(
-            RuntimeError, match="Cannot safely downgrade 0010_add_notifications_and_activity"
+            RuntimeError, match="Cannot safely downgrade 0010_notifications_and_activity"
         ):
             command.downgrade(cfg, "0009_add_social_and_guilds")
     finally:

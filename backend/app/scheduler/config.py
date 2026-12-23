@@ -19,3 +19,5 @@ class SchedulerSettings(BaseSettings):
     trade_expiration_batch_size: int = 100
     guild_invite_expiration_poll_seconds: int = 60
     guild_invite_expiration_batch_size: int = 100
+    quest_expiration_poll_seconds: int = 60
+    quest_expiration_batch_size: int = 100

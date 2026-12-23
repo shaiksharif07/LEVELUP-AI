@@ -183,11 +183,25 @@ Persistent, idempotent notifications and privacy-aware activity milestones proce
 - `GET /api/v1/activity/players/{user_id}?category=&page=1&page_size=20` — Player activity timeline (privacy & block filtered)
 - `GET /api/v1/activity/guilds/{guild_id}?page=1&page_size=20` — Guild activity feed (private guilds restricted to members)
 
+### 3.12 Advanced Quest & Mission Engine (Sprint 7 Module 6)
+
+Extends the existing quest bounded context with multi-objective tracking, prerequisites, quest chains, repeatable quests with cooldowns, expiration (`EXPIRED`), atomic single-payout claims (`quest_claims` + `EconomyService` gold ledger), and idempotent event-driven objective progression (`quest_event_receipts`).
+
+**Objective types:** `kill_enemy`, `defeat_boss`, `complete_dungeon`, `collect_item`, `reach_level`, `acquire_equipment`, `complete_quest`, `guild_activity`.
+
+**Authoritative event sources:** `dungeon_raid_completed`, `dungeon_raid_rewarded`, `level_up`, `quest_rewarded`, `item_granted`, `guild_created`, `guild_invitation_accepted`, `guild_membership_changed`, `guild_leadership_transferred`.
+
+**New/extended endpoints under `/api/v1/quests`** (existing Release 1 routes preserved):
+- `GET /api/v1/quests/active?page=1&page_size=20` — Paginated `ACCEPTED`/`IN_PROGRESS` quests with per-objective progress
+- `GET /api/v1/quests/progress` — Active and completed quest objective progress breakdown
+- `POST /api/v1/quests/{id}/claim` — Atomic, idempotent reward claim from `COMPLETED` or `VERIFIED` state (writes `quest_claims`, `quest_history`, and `gold_ledger` in one transaction)
+- `POST /api/v1/quests/{id}/accept` — Validates `min_level` and `prerequisite_quest_id`, sets `expires_at` from `duration_hours`, and initializes `hunter_quest_objectives`
+
 ---
 
 ## 4. Database Migrations & Deployment Notes
 
-- **Alembic Migrations:** Run `alembic upgrade head` from `backend/` (revisions `0001_initial_schema` → `0010_notifications_and_activity`; `54` tables including `loot_claims`, `outbox_events`, `trades`, `gold_ledger`, `friend_requests`, `friendships`, `player_blocks`, `guilds`, `guild_memberships`, `guild_invitations`, and `activity_events`). `0009` and `0010` guard downgrade against populated data.
+- **Alembic Migrations:** Run `alembic upgrade head` from `backend/` (revisions `0001_initial_schema` → `0011_advanced_quest_engine`; `57` tables including `hunter_quest_objectives`, `quest_event_receipts`, and `quest_claims`). `0009`, `0010`, and `0011` guard downgrade against populated data.
 - **Redis Pooling:** Shared thread-safe `ConnectionPool` configured via `REDIS_URL`, `REDIS_MAX_CONNECTIONS` (default `20`), `REDIS_SOCKET_CONNECT_TIMEOUT` (default `0.5s`), and `REDIS_SOCKET_TIMEOUT` (default `0.5s`), gracefully disconnected on shutdown.
 - **Transactional Outbox (`ADR-015`):** Controlled by `OUTBOX_ENABLED` (default `false` for synchronous compatibility) and `OUTBOX_MAX_ATTEMPTS` (default `5`). When enabled, events persist atomically with business state and are relayed via `FOR UPDATE SKIP LOCKED` with lease recovery and worker fencing inside `python -m app.scheduler.worker`.
 - **Scheduler:** Disabled by default (`ENABLE_SCHEDULER=false`) to prevent duplicate jobs across multi-worker API deployments. Enable on the dedicated scheduler worker process.

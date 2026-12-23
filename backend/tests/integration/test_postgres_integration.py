@@ -24,6 +24,7 @@ from app.core.events.base_event import DomainEvent
 from app.core.events.event_types import EventType
 from app.core.exceptions import ConflictException
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
+from app.engines.quest_lifecycle_engine import QuestLifecycleEngine
 from app.models.activity import ActivityEvent
 from app.models.economy import GoldLedgerEntry, GoldTransactionType
 from app.models.equipment import (
@@ -40,6 +41,20 @@ from app.models.hunter import AttributeType, HunterAttributeModel
 from app.models.inventory import InventoryContainer, RepairHistory, TradeHistory
 from app.models.item import ContainerType, ContainerVisibility, ItemCategory
 from app.models.outbox import OutboxEvent, OutboxStatus
+from app.models.quest import (
+    HunterQuest,
+    Quest,
+    QuestClaim,
+    QuestClassification,
+    QuestDifficulty,
+    QuestDomain,
+    QuestFrequency,
+    QuestHistory,
+    QuestReward,
+    QuestSource,
+    QuestStatus,
+    RewardType,
+)
 from app.models.social import (
     FriendRequest,
     Friendship,
@@ -127,13 +142,14 @@ def _create_user_and_profile(db) -> User:
 def test_pg_schema_and_all_tables_created(pg_engine, pg_migrated):
     table_names = set(inspect(pg_engine).get_table_names()) - {"alembic_version"}
     assert table_names == set(Base.metadata.tables.keys())
-    assert len(table_names) == 54
+    assert len(table_names) == 57
     assert "outbox_events" in table_names
     assert "trades" in table_names
     assert "gold_ledger" in table_names
     assert "friendships" in table_names
     assert "guilds" in table_names
     assert "activity_events" in table_names
+    assert "quest_claims" in table_names
 
 
 def test_pg_constraints_and_rollback(pg_session_factory):
@@ -1046,4 +1062,69 @@ def test_pg_notification_and_activity_idempotency_under_concurrency(pg_session_f
             db.delete(n)
         for act in db.execute(select(ActivityEvent)).scalars().all():
             db.delete(act)
+        db.commit()
+
+
+def test_pg_concurrent_quest_claim_single_payout(pg_session_factory):
+    """Prove PG15 concurrent quest claims grant gold/XP exactly once and write 1 QuestClaim."""
+    with pg_session_factory() as db:
+        user = _create_user_and_profile(db)
+        quest = Quest(
+            title=f"PG Claim Quest {uuid.uuid4().hex[:6]}",
+            description="Concurrency test",
+            frequency=QuestFrequency.NONE,
+            domain=QuestDomain.CUSTOM,
+            classification=QuestClassification.SIDE,
+            difficulty=QuestDifficulty.NORMAL,
+            quest_source=QuestSource.SYSTEM,
+        )
+        db.add(quest)
+        db.flush()
+        db.add(QuestReward(quest_id=quest.id, reward_type=RewardType.GOLD, value=250))
+        hq = HunterQuest(
+            hunter_id=user.id,
+            quest_id=quest.id,
+            status=QuestStatus.COMPLETED,
+            current_progress=1,
+            target_progress=1,
+            completion_percentage=100.0,
+        )
+        db.add(hq)
+        db.commit()
+        user_id, quest_id, hq_id = user.id, quest.id, hq.id
+
+    barrier = threading.Barrier(4)
+
+    def _claim(_i: int) -> int:
+        barrier.wait()
+        with pg_session_factory() as s:
+            uow = SQLAlchemyUnitOfWork(s)
+            with uow:
+                _hq, evs = QuestLifecycleEngine().claim_quest(uow, hq_id)
+                return len(evs)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        event_counts = list(pool.map(_claim, range(4)))
+
+    # Exactly 1 worker actually paid out & emitted events; others returned idempotently
+    assert sum(1 for c in event_counts if c > 0) == 1
+
+    with pg_session_factory() as db:
+        prof = db.execute(select(Profile).where(Profile.user_id == user_id)).scalar_one()
+        # Started at 100 gold + 250 reward = 350 exactly once
+        assert prof.gold == 350
+        claims = db.execute(select(QuestClaim).where(QuestClaim.hunter_quest_id == hq_id)).scalars().all()
+        assert len(claims) == 1
+
+        # Clean up so module teardown downgrade succeeds
+        for c in claims:
+            db.delete(c)
+        for h in db.execute(select(QuestHistory).where(QuestHistory.quest_id == quest_id)).scalars().all():
+            db.delete(h)
+        hq_row = db.get(HunterQuest, hq_id)
+        if hq_row is not None:
+            db.delete(hq_row)
+        q_row = db.get(Quest, quest_id)
+        if q_row is not None:
+            db.delete(q_row)
         db.commit()

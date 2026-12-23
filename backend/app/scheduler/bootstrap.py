@@ -5,6 +5,7 @@ from app.scheduler.jobs.daily_reset import DailyResetJob
 from app.scheduler.jobs.guild_invitation_expiration import GuildInvitationExpirationJob
 from app.scheduler.jobs.monthly_reset import MonthlyResetJob
 from app.scheduler.jobs.outbox_relay import OutboxRelayJob
+from app.scheduler.jobs.quest_expiration import QuestExpirationJob
 from app.scheduler.jobs.trade_expiration import TradeExpirationJob
 from app.scheduler.jobs.weekly_reset import WeeklyResetJob
 from app.scheduler.registry import JobRegistry
@@ -21,6 +22,7 @@ class SchedulerBootstrap:
             MonthlyResetJob(),
             TradeExpirationJob(),
             GuildInvitationExpirationJob(),
+            QuestExpirationJob(),
         ]
         enable_outbox = (
             settings.OUTBOX_ENABLED if outbox_enabled is None else outbox_enabled

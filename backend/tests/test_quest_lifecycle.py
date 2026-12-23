@@ -122,8 +122,7 @@ def test_quest_lifecycle_state_machine(db_session) -> None:
     hq, events = engine.reward_quest(uow, hq.id)
     assert hq.status == QuestStatus.REWARDED
     assert hq.completed_at is not None
-    assert len(events) == 1
-    assert events[0].event_type.value == "quest_rewarded"
+    assert any(e.event_type.value == "quest_rewarded" for e in events)
 
     # Test Idempotency: Reward again should return early
     hq, events = engine.reward_quest(uow, hq.id)
@@ -175,6 +174,6 @@ def test_quest_expiry(db_session) -> None:
     uow = SQLAlchemyUnitOfWork(db_session)
     engine = QuestLifecycleEngine()
     hq, events = engine.expire_quest(uow, hq.id)
-    assert hq.status == QuestStatus.FAILED
+    assert hq.status == QuestStatus.EXPIRED
     assert len(events) == 1
     assert events[0].event_type.value == "quest_expired"

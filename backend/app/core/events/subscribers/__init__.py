@@ -6,6 +6,7 @@ from app.core.events.subscribers.dungeon_subscriber import register_dungeon_subs
 from app.core.events.subscribers.notification_subscriber import (
     register_notification_subscriber,
 )
+from app.core.events.subscribers.quest_subscriber import register_quest_subscriber
 from app.core.events.subscribers.rank_subscriber import register_rank_subscriber
 from app.core.events.subscribers.timeline_subscriber import register_timeline_subscriber
 from app.core.events.subscribers.xp_subscriber import register_xp_subscriber
@@ -19,6 +20,7 @@ def register_all_subscribers() -> None:
     register_xp_subscriber()
     register_achievement_subscriber()
     register_notification_subscriber()
+    register_quest_subscriber()
     register_timeline_subscriber()
     register_rank_subscriber()
     register_audit_subscriber()

@@ -291,6 +291,117 @@ def get_quest_history(
 
 
 @router.get(
+    "/active",
+    response_model=ApiResponse[PaginatedData[QuestDetailResponse]],
+    summary="List Currently Active Quests",
+    description="Lists quests currently ACCEPTED or IN_PROGRESS with per-objective progress.",
+    tags=["Quest"],
+)
+def get_active_quests_only(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    x_correlation_id: Optional[str] = Header(None, alias="X-Correlation-ID"),
+) -> Any:
+    t0 = time.time()
+    try:
+        from sqlalchemy import func, select
+        from sqlalchemy.orm import selectinload
+
+        from app.models.quest import HunterQuest
+
+        base = (
+            select(HunterQuest)
+            .options(selectinload(HunterQuest.objectives), selectinload(HunterQuest.quest))
+            .where(
+                HunterQuest.hunter_id == current_user.id,
+                HunterQuest.status.in_([QuestStatus.ACCEPTED, QuestStatus.IN_PROGRESS]),
+            )
+        )
+        total = int(
+            db.execute(select(func.count()).select_from(base.subquery())).scalar_one() or 0
+        )
+        rows = (
+            db.execute(
+                base.order_by(HunterQuest.accepted_at.desc())
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+            .scalars()
+            .all()
+        )
+        items = [QuestDetailResponse.from_orm_entity(q).model_dump() for q in rows]
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        return wrap_success(
+            {
+                "items": items,
+                "meta": {
+                    "page": page,
+                    "page_size": page_size,
+                    "total": total,
+                    "total_pages": total_pages,
+                },
+            },
+            "Active quests retrieved.",
+            x_correlation_id,
+            t0,
+        )
+    except Exception as e:
+        return wrap_error(
+            status.HTTP_500_INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", str(e), x_correlation_id
+        )
+
+
+@router.get(
+    "/progress",
+    response_model=ApiResponse[List[QuestDetailResponse]],
+    summary="Get Objective Progress Breakdown",
+    description="Returns all active/completed quest objective progress for the authenticated hunter.",
+    tags=["Quest"],
+)
+def get_quest_progress_summary(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    x_correlation_id: Optional[str] = Header(None, alias="X-Correlation-ID"),
+) -> Any:
+    t0 = time.time()
+    try:
+        from sqlalchemy import select
+        from sqlalchemy.orm import selectinload
+
+        from app.models.quest import HunterQuest
+
+        rows = (
+            db.execute(
+                select(HunterQuest)
+                .options(selectinload(HunterQuest.objectives), selectinload(HunterQuest.quest))
+                .where(
+                    HunterQuest.hunter_id == current_user.id,
+                    HunterQuest.status.in_(
+                        [
+                            QuestStatus.ACCEPTED,
+                            QuestStatus.IN_PROGRESS,
+                            QuestStatus.COMPLETED,
+                            QuestStatus.VERIFIED,
+                        ]
+                    ),
+                )
+                .order_by(HunterQuest.last_updated.desc())
+                .limit(100)
+            )
+            .scalars()
+            .all()
+        )
+        items = [QuestDetailResponse.from_orm_entity(q).model_dump() for q in rows]
+        return wrap_success(items, "Quest progress retrieved.", x_correlation_id, t0)
+    except Exception as e:
+        return wrap_error(
+            status.HTTP_500_INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", str(e), x_correlation_id
+        )
+
+
+@router.get(
     "/{id}",
     response_model=ApiResponse[QuestDetailResponse],
     summary="Get Specific Quest",
@@ -499,6 +610,40 @@ def reward_quest(
     except Exception as e:
         return wrap_error(
             status.HTTP_400_BAD_REQUEST, "REWARD_ERROR", str(e), x_correlation_id
+        )
+
+
+@router.post(
+    "/{id}/claim",
+    response_model=ApiResponse[QuestCompletionResponse],
+    summary="Atomically Claim Completed Quest Rewards",
+    description="Claims rewards for a COMPLETED or VERIFIED quest atomically and idempotently.",
+    tags=["Quest"],
+    dependencies=[Depends(RateLimiter(limit=10, window_seconds=60))],
+)
+def claim_quest(
+    id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    x_correlation_id: Optional[str] = Header(None, alias="X-Correlation-ID"),
+    command_service: QuestCommandService = Depends(get_quest_command_service),
+) -> Any:
+    t0 = time.time()
+    try:
+        uow = SQLAlchemyUnitOfWork(db)
+        hq, rewards_data = command_service.claim_quest(uow, current_user.id, id)
+        data = {
+            "quest": QuestDetailResponse.from_orm_entity(hq).model_dump(),
+            "rewards": rewards_data,
+        }
+        return wrap_success(data, "Rewards claimed successfully.", x_correlation_id, t0)
+    except ValueError as e:
+        return wrap_error(
+            status.HTTP_404_NOT_FOUND, "QUEST_NOT_FOUND", str(e), x_correlation_id
+        )
+    except Exception as e:
+        return wrap_error(
+            status.HTTP_409_CONFLICT, "CLAIM_ERROR", str(e), x_correlation_id
         )
 
 

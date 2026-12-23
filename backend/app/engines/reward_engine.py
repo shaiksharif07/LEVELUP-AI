@@ -104,6 +104,7 @@ class RewardHandlerContext:
     source: RewardSource
     result: RewardResult
     quest_id: Optional[uuid.UUID] = None
+    hunter_quest_id: Optional[uuid.UUID] = None
     correlation_id: uuid.UUID = field(default_factory=uuid.uuid4)
     reward_batch_id: uuid.UUID = field(default_factory=uuid.uuid4)
 
@@ -231,12 +232,19 @@ class XPHandler(RewardHandler):
 class GoldHandler(RewardHandler):
     def handle(self, ctx: RewardHandlerContext, command: RewardCommand) -> None:
         ref_type = "quest" if ctx.quest_id else "reward_batch"
-        ref_id = str(ctx.quest_id or ctx.reward_batch_id)
-        idempotency_key = (
-            f"quest_reward:{ctx.quest_id}:{ctx.result.summary.gold_granted}"
-            if ctx.quest_id
-            else f"reward_batch:{ctx.reward_batch_id}:{ctx.result.summary.gold_granted}"
-        )
+        ref_id = str(ctx.hunter_quest_id or ctx.quest_id or ctx.reward_batch_id)
+        if ctx.hunter_quest_id:
+            idempotency_key = (
+                f"quest_claim:{ctx.hunter_quest_id}:{ctx.result.summary.gold_granted}"
+            )
+        elif ctx.quest_id:
+            idempotency_key = (
+                f"quest_reward:{ctx.quest_id}:{ctx.result.summary.gold_granted}"
+            )
+        else:
+            idempotency_key = (
+                f"reward_batch:{ctx.reward_batch_id}:{ctx.result.summary.gold_granted}"
+            )
         award_gold(
             db=ctx.db,
             user_id=ctx.user_id,
@@ -490,8 +498,10 @@ class RewardEngine:
         commands: List[RewardCommand],
         source: RewardSource,
         quest_id: Optional[uuid.UUID] = None,
+        hunter_quest_id: Optional[uuid.UUID] = None,
+        manage_transaction: bool = True,
     ) -> RewardResult:
-        if quest_id:
+        if quest_id and hunter_quest_id is None:
             self.validator.check_idempotency(db, quest_id)
 
         for cmd in commands:
@@ -505,63 +515,65 @@ class RewardEngine:
             source=source,
             result=result,
             quest_id=quest_id,
+            hunter_quest_id=hunter_quest_id,
         )
 
         try:
-            db.begin_nested()
+            with db.begin_nested():
+                for cmd in commands:
+                    handler = self.registry.resolve(cmd.reward_type)
+                    if not handler:
+                        raise InvalidRewardException(
+                            f"No handler registered for {cmd.reward_type}"
+                        )
+                    handler.handle(ctx, cmd)
 
-            for cmd in commands:
-                handler = self.registry.resolve(cmd.reward_type)
-                if not handler:
-                    raise InvalidRewardException(
-                        f"No handler registered for {cmd.reward_type}"
+                summary_parts = []
+                if result.summary.xp_granted > 0:
+                    summary_parts.append(f"{result.summary.xp_granted} XP")
+                if result.summary.gold_granted > 0:
+                    summary_parts.append(f"{result.summary.gold_granted} Gold")
+                if result.summary.items_granted:
+                    summary_parts.append(
+                        f"Items: {', '.join(result.summary.items_granted)}"
                     )
-                handler.handle(ctx, cmd)
+                if result.summary.titles_granted:
+                    summary_parts.append(
+                        f"Titles: {', '.join(result.summary.titles_granted)}"
+                    )
+                if result.summary.artifacts_granted:
+                    summary_parts.append(
+                        f"Artifacts: {', '.join(result.summary.artifacts_granted)}"
+                    )
 
-            summary_parts = []
-            if result.summary.xp_granted > 0:
-                summary_parts.append(f"{result.summary.xp_granted} XP")
-            if result.summary.gold_granted > 0:
-                summary_parts.append(f"{result.summary.gold_granted} Gold")
-            if result.summary.items_granted:
-                summary_parts.append(
-                    f"Items: {', '.join(result.summary.items_granted)}"
-                )
-            if result.summary.titles_granted:
-                summary_parts.append(
-                    f"Titles: {', '.join(result.summary.titles_granted)}"
-                )
-            if result.summary.artifacts_granted:
-                summary_parts.append(
-                    f"Artifacts: {', '.join(result.summary.artifacts_granted)}"
+                details = (
+                    f"Acquired rewards: {', '.join(summary_parts)} from {source.value}."
                 )
 
-            details = (
-                f"Acquired rewards: {', '.join(summary_parts)} from {source.value}."
-            )
+                timeline_entry = HunterTimeline(
+                    user_id=user_id,
+                    event_type=TimelineEventType.ACTIVITY_COMPLETED,
+                    source=f"RewardEngine:{source.value}",
+                    title=f"Received Rewards from {source.value.capitalize()}",
+                    details=details[:255],
+                )
+                db.add(timeline_entry)
+                db.flush()
 
-            timeline_entry = HunterTimeline(
-                user_id=user_id,
-                event_type=TimelineEventType.ACTIVITY_COMPLETED,
-                source=f"RewardEngine:{source.value}",
-                title=f"Received Rewards from {source.value.capitalize()}",
-                details=details[:255],
-            )
-            db.add(timeline_entry)
-            db.flush()
+                result.timeline_entries.append(
+                    {
+                        "title": timeline_entry.title,
+                        "details": timeline_entry.details,
+                    }
+                )
 
-            result.timeline_entries.append(
-                {
-                    "title": timeline_entry.title,
-                    "details": timeline_entry.details,
-                }
-            )
-
-            db.commit()
+            if manage_transaction:
+                db.commit()
             result.success = True
 
         except Exception as e:
-            db.rollback()
+            if manage_transaction:
+                db.rollback()
             logger.error(f"Reward execution failed. Rolled back: {str(e)}")
             raise e
 
@@ -580,7 +592,8 @@ class RewardEngine:
             )
             result.events.append(reward_granted_event)
 
-            for evt in result.events:
-                event_bus.publish(db, evt)
+            if manage_transaction:
+                for evt in result.events:
+                    event_bus.publish(db, evt)
 
         return result

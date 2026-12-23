@@ -70,6 +70,17 @@ class QuestRewardDetail(BaseModel):
     metadata: Optional[dict] = None
 
 
+class QuestObjectiveDetail(BaseModel):
+    id: uuid.UUID
+    objective_type: str
+    target_key: Optional[str] = None
+    description: Optional[str] = None
+    current_value: int
+    target_value: int
+    is_completed: bool
+    completed_at: Optional[datetime] = None
+
+
 class QuestDetailResponse(BaseModel):
     id: uuid.UUID
     quest_id: uuid.UUID
@@ -84,8 +95,15 @@ class QuestDetailResponse(BaseModel):
     target_progress: int
     completion_percentage: float
     rewards: List[QuestRewardDetail]
+    objectives: List[QuestObjectiveDetail] = Field(default_factory=list)
+    prerequisite_quest_id: Optional[uuid.UUID] = None
+    chain_id: Optional[str] = None
+    chain_order: int = 0
+    is_repeatable: bool = False
+    repeat_count: int = 0
     accepted_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
+    claimed_at: Optional[datetime] = None
     expires_at: Optional[datetime] = None
 
     @classmethod
@@ -100,6 +118,19 @@ class QuestDetailResponse(BaseModel):
                         metadata=r.metadata_json or {},
                     )
                 )
+        objectives = [
+            QuestObjectiveDetail(
+                id=obj.id,
+                objective_type=obj.objective_type,
+                target_key=obj.target_key,
+                description=obj.description,
+                current_value=obj.current_value,
+                target_value=obj.target_value,
+                is_completed=obj.is_completed,
+                completed_at=obj.completed_at,
+            )
+            for obj in (getattr(hq, "objectives", None) or [])
+        ]
         return cls(
             id=hq.id,
             quest_id=hq.quest_id,
@@ -114,8 +145,15 @@ class QuestDetailResponse(BaseModel):
             target_progress=hq.target_progress,
             completion_percentage=hq.completion_percentage,
             rewards=rewards,
+            objectives=objectives,
+            prerequisite_quest_id=getattr(hq.quest, "prerequisite_quest_id", None) if hq.quest else None,
+            chain_id=getattr(hq.quest, "chain_id", None) if hq.quest else None,
+            chain_order=getattr(hq.quest, "chain_order", 0) if hq.quest else 0,
+            is_repeatable=bool(getattr(hq.quest, "is_repeatable", False)) if hq.quest else False,
+            repeat_count=int(getattr(hq, "repeat_count", 0) or 0),
             accepted_at=hq.accepted_at,
             completed_at=hq.completed_at,
+            claimed_at=getattr(hq, "claimed_at", None),
             expires_at=hq.expires_at,
         )
 

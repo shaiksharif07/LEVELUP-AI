@@ -39,6 +39,16 @@ from app.models.hunter import AttributeType, HunterAttributeModel
 from app.models.inventory import InventoryContainer, RepairHistory, TradeHistory
 from app.models.item import ContainerType, ContainerVisibility, ItemCategory
 from app.models.outbox import OutboxEvent, OutboxStatus
+from app.models.social import (
+    FriendRequest,
+    Friendship,
+    Guild,
+    GuildInvitation,
+    GuildMembership,
+    GuildRole,
+    GuildVisibility,
+    PlayerBlock,
+)
 from app.models.trade import Trade, TradeStatus
 from app.models.user import HunterRank, InventoryItem, ItemType, Profile, User
 from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
@@ -46,8 +56,10 @@ from app.repositories.loot_repository import SQLAlchemyLootRepository
 from app.repositories.outbox_repository import OutboxRepository
 from app.services.account_deletion_service import AccountDeletionService
 from app.services.economy_service import EconomyService
+from app.services.guild_service import GuildService
 from app.services.inventory_command_service import InventoryCommandService
 from app.services.loot_service import LootService
+from app.services.social_service import SocialService
 from app.services.trade_service import TradeService
 
 TEST_DATABASE_URL = normalize_database_url(os.getenv("TEST_DATABASE_URL", ""))
@@ -106,10 +118,12 @@ def _create_user_and_profile(db) -> User:
 def test_pg_schema_and_all_tables_created(pg_engine, pg_migrated):
     table_names = set(inspect(pg_engine).get_table_names()) - {"alembic_version"}
     assert table_names == set(Base.metadata.tables.keys())
-    assert len(table_names) == 47
+    assert len(table_names) == 53
     assert "outbox_events" in table_names
     assert "trades" in table_names
     assert "gold_ledger" in table_names
+    assert "friendships" in table_names
+    assert "guilds" in table_names
 
 
 def test_pg_constraints_and_rollback(pg_session_factory):
@@ -864,4 +878,116 @@ def test_pg_account_delete_racing_trade_accept(pg_session_factory):
             db.delete(le)
         for th in db.execute(select(TradeHistory).where(TradeHistory.sender_id.is_(None))).scalars().all():
             db.delete(th)
+        db.commit()
+
+
+def test_pg_social_concurrent_friend_accept_and_canonical_uniqueness(pg_session_factory):
+    """Prove PG15 concurrent friend request acceptance creates at most one canonical Friendship."""
+    with pg_session_factory() as db:
+        alice = _create_user_and_profile(db)
+        bob = _create_user_and_profile(db)
+        alice_id, bob_id = alice.id, bob.id
+
+    with pg_session_factory() as db:
+        req = SocialService().send_friend_request(
+            SQLAlchemyUnitOfWork(db), alice_id, bob_id, message="pg_race"
+        )
+        req_id = req.id
+
+    barrier = threading.Barrier(4)
+
+    def _accept(_i: int) -> str:
+        barrier.wait()
+        with pg_session_factory() as s:
+            try:
+                SocialService().accept_friend_request(
+                    SQLAlchemyUnitOfWork(s), req_id, bob_id
+                )
+                return "accepted"
+            except ConflictException:
+                return "conflict"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(_accept, range(4)))
+    assert results.count("accepted") == 1
+    assert results.count("conflict") == 3
+
+    with pg_session_factory() as db:
+        low, high = (alice_id, bob_id) if alice_id < bob_id else (bob_id, alice_id)
+        rows = db.execute(
+            select(Friendship).where(
+                Friendship.user_low_id == low, Friendship.user_high_id == high
+            )
+        ).scalars().all()
+        assert len(rows) == 1
+
+        # Clean up so module teardown downgrade succeeds
+        for row in rows:
+            db.delete(row)
+        fr = db.get(FriendRequest, req_id)
+        if fr is not None:
+            db.delete(fr)
+        db.commit()
+
+
+def test_pg_guild_capacity_and_single_leader_enforcement(pg_session_factory):
+    """Prove PG15 row locking enforces guild capacity under concurrent joins and single leader index."""
+    with pg_session_factory() as db:
+        leader = _create_user_and_profile(db)
+        joiners = [_create_user_and_profile(db) for _ in range(4)]
+        leader_id = leader.id
+        joiner_ids = [u.id for u in joiners]
+
+    with pg_session_factory() as db:
+        guild = GuildService().create_guild(
+            SQLAlchemyUnitOfWork(db),
+            leader_id=leader_id,
+            name=f"PGGuild_{uuid.uuid4().hex[:6]}",
+            tag=f"P{uuid.uuid4().hex[:5]}",
+            visibility=GuildVisibility.PUBLIC,
+            max_members=3,
+        )
+        guild_id = guild.id
+
+    barrier = threading.Barrier(4)
+
+    def _join(uid: uuid.UUID) -> str:
+        barrier.wait()
+        with pg_session_factory() as s:
+            try:
+                GuildService().join_public_guild(SQLAlchemyUnitOfWork(s), guild_id, uid)
+                return "joined"
+            except ConflictException:
+                return "full"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(_join, joiner_ids))
+
+    # max_members=3 minus 1 leader = exactly 2 joiners allowed
+    assert results.count("joined") == 2
+    assert results.count("full") == 2
+
+    # Partial unique index rejects a second LEADER directly at DB level
+    with pg_session_factory() as db:
+        extra_user = _create_user_and_profile(db)
+        db.add(
+            GuildMembership(
+                guild_id=guild_id, user_id=extra_user.id, role=GuildRole.LEADER
+            )
+        )
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
+
+    # Clean up guild rows so module teardown downgrade succeeds
+    with pg_session_factory() as db:
+        g = db.get(Guild, guild_id)
+        if g is not None:
+            for m in db.execute(select(GuildMembership).where(GuildMembership.guild_id == guild_id)).scalars().all():
+                db.delete(m)
+            for inv in db.execute(select(GuildInvitation).where(GuildInvitation.guild_id == guild_id)).scalars().all():
+                db.delete(inv)
+            for blk in db.execute(select(PlayerBlock)).scalars().all():
+                db.delete(blk)
+            db.delete(g)
         db.commit()

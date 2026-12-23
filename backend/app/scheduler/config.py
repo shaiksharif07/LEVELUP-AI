@@ -17,3 +17,5 @@ class SchedulerSettings(BaseSettings):
     outbox_lease_seconds: int = 60
     trade_expiration_poll_seconds: int = 60
     trade_expiration_batch_size: int = 100
+    guild_invite_expiration_poll_seconds: int = 60
+    guild_invite_expiration_batch_size: int = 100

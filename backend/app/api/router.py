@@ -7,6 +7,7 @@ from app.api.endpoints import (
     dungeons,
     economy,
     equipment,
+    guilds,
     hunter,
     inventory,
     items,
@@ -14,6 +15,7 @@ from app.api.endpoints import (
     observability,
     progression,
     quests,
+    social,
     trades,
     users,
 )
@@ -34,5 +36,9 @@ api_router.include_router(equipment.router, prefix="/equipment", tags=["Equipmen
 api_router.include_router(loot.router, prefix="/loot", tags=["Loot"])
 api_router.include_router(trades.router, prefix="/trades", tags=["Trades"])
 api_router.include_router(economy.router, prefix="/economy", tags=["Economy"])
+api_router.include_router(social.players_router, prefix="/players", tags=["Player Discovery"])
+api_router.include_router(social.friends_router, prefix="/friends", tags=["Friendships"])
+api_router.include_router(social.blocks_router, prefix="/blocks", tags=["Blocking"])
+api_router.include_router(guilds.router, prefix="/guilds", tags=["Guilds"])
 api_router.include_router(observability.router, prefix="/observability", tags=["Observability"])
 api_router.include_router(progression.router, prefix="/progression", tags=["Hunter Progression"])

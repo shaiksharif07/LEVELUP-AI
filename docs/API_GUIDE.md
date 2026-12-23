@@ -113,11 +113,63 @@ Failure responses use the same envelope with `success: false`, `data: null`, and
 - `GET /health/ready` — Readiness probe verifying database connectivity, shared-pool Redis connectivity, scheduler state (`disabled` when `ENABLE_SCHEDULER=false`; `503` if enabled and stopped), and outbox counts (when `OUTBOX_ENABLED=true`). Returns `200 OK` when ready, `503 Service Unavailable` otherwise.
 - `GET /health`, `GET /health/db`, `GET /health/cache` — Detailed component health diagnostics
 
+### 3.10 Social System & Guilds (Sprint 7 Module 4)
+
+All social DTOs strictly omit emails, password hashes, tokens, and internal security fields. Block relationships are enforced server-side with generic error responses (`404`/`403`) to prevent information leakage.
+
+**Player Discovery & Privacy (`/api/v1/players`)**
+- `GET /api/v1/players?q=&page=1&page_size=20` — Paginated search over active, non-blocked, non-private hunters
+- `GET /api/v1/players/me/privacy` — Retrieve authenticated player's `profile_visibility` (`PUBLIC`, `FRIENDS_ONLY`, `PRIVATE`) and `bio`
+- `PATCH /api/v1/players/me/privacy` — Update `profile_visibility` and `bio` (max 280 chars)
+- `GET /api/v1/players/{user_id}` — Authenticated profile view (respects visibility and blocks)
+- `GET /api/v1/players/{user_id}/public` — Optional-auth public profile view (respects visibility and blocks)
+
+**Friendships (`/api/v1/friends`)** — canonical `(user_low_id < user_high_id)` pair ordering
+- `GET /api/v1/friends?page=1&page_size=20` — List active friends
+- `POST /api/v1/friends/requests` — Send friend request (supports `idempotency_key`; blocks self/duplicates/blocked pairs)
+- `GET /api/v1/friends/requests/incoming?page=1&page_size=20` — Incoming `PENDING` requests
+- `GET /api/v1/friends/requests/outgoing?page=1&page_size=20` — Outgoing `PENDING` requests
+- `POST /api/v1/friends/requests/{request_id}/accept` — Recipient-only atomic CAS accept
+- `POST /api/v1/friends/requests/{request_id}/reject` — Recipient-only atomic CAS reject
+- `POST /api/v1/friends/requests/{request_id}/cancel` — Sender-only atomic CAS cancel
+- `DELETE /api/v1/friends/{friend_id}` — Remove friendship
+
+**Blocking (`/api/v1/blocks`)**
+- `GET /api/v1/blocks?page=1&page_size=20` — List blocked players
+- `POST /api/v1/blocks` — Block player (removes existing friendship, cancels pending friend requests and direct guild invitations between both users atomically)
+- `DELETE /api/v1/blocks/{blocked_id}` — Unblock player
+
+**Guilds (`/api/v1/guilds`)** — roles: `LEADER`, `OFFICER`, `MEMBER` (DB partial unique index enforces at most 1 `LEADER` per guild)
+- `POST /api/v1/guilds` — Create guild (`name`, `tag`, `description`, `visibility`, `max_members` 2–200)
+- `GET /api/v1/guilds?q=&page=1&page_size=20` — Search active `PUBLIC` guilds
+- `GET /api/v1/guilds/me` — List active guilds the authenticated player belongs to
+- `GET /api/v1/guilds/{guild_id}` — Guild details (private guilds restricted to members)
+- `PATCH /api/v1/guilds/{guild_id}` — Update description/capacity (`LEADER`/`OFFICER`) or visibility (`LEADER`)
+- `POST /api/v1/guilds/{guild_id}/disband` — Soft-disband guild, cancel pending invitations, release members (`LEADER` only)
+- `GET /api/v1/guilds/{guild_id}/members?page=1&page_size=20` — Paginated guild roster
+- `POST /api/v1/guilds/{guild_id}/join` — Join `PUBLIC` guild (capacity enforced under `FOR UPDATE` guild lock; respects leader blocks)
+- `POST /api/v1/guilds/{guild_id}/leave` — Leave guild (`LEADER` must transfer leadership or disband first)
+- `DELETE /api/v1/guilds/{guild_id}/members/{member_user_id}` — Kick member (`LEADER` can kick `OFFICER`/`MEMBER`; `OFFICER` can kick `MEMBER`)
+- `PATCH /api/v1/guilds/{guild_id}/members/{member_user_id}/role` — Assign `OFFICER`/`MEMBER` (`LEADER` only)
+- `POST /api/v1/guilds/{guild_id}/transfer-leadership` — Atomic leadership handoff (`LEADER` only; demotes old leader to `OFFICER` first)
+- `POST /api/v1/guilds/{guild_id}/invitations` — Send expirable invitation (`LEADER`/`OFFICER`; configurable via `GUILD_INVITATION_EXPIRATION_HOURS`, default `72`; respects blocks)
+- `GET /api/v1/guilds/{guild_id}/invitations?status=&page=1&page_size=20` — List guild invitations (`LEADER`/`OFFICER`)
+- `GET /api/v1/guilds/invitations?status=&page=1&page_size=20` — List received invitations
+- `POST /api/v1/guilds/invitations/{invitation_id}/accept` — Invitee atomic CAS accept with expiry, block, and capacity checks
+- `POST /api/v1/guilds/invitations/{invitation_id}/reject` — Invitee reject
+- `POST /api/v1/guilds/invitations/{invitation_id}/cancel` — Inviter or `LEADER` cancel
+
+**Social & Guild Outbox Events**
+`friend_request_created`, `friend_request_accepted`, `friend_request_rejected`, `friend_request_cancelled`, `friendship_removed`, `player_blocked`, `player_unblocked`, `guild_created`, `guild_updated`, `guild_disbanded`, `guild_invitation_created`, `guild_invitation_accepted`, `guild_invitation_rejected`, `guild_invitation_cancelled`, `guild_invitation_expired`, `guild_membership_changed`, `guild_leadership_transferred`.
+
+**Account Deletion Retention Policy**
+Deleting a user who leads an active guild automatically promotes the longest-tenured `OFFICER` (else longest-tenured `MEMBER`) to `LEADER`, or soft-disbands the guild if empty. `guilds.leader_id` and `guild_invitations.inviter_id` use `ON DELETE SET NULL`.
+
 ---
 
 ## 4. Database Migrations & Deployment Notes
 
-- **Alembic Migrations:** Run `alembic upgrade head` from `backend/` (revisions: `0001_initial_schema` → `0002_add_outbox_events` → `0003_add_outbox_lease_fields`; `45` tables including `loot_claims` and `outbox_events`).
+- **Alembic Migrations:** Run `alembic upgrade head` from `backend/` (revisions `0001_initial_schema` → `0009_add_social_and_guilds`; `53` tables including `loot_claims`, `outbox_events`, `trades`, `gold_ledger`, `friend_requests`, `friendships`, `player_blocks`, `guilds`, `guild_memberships`, and `guild_invitations`). `0009` guards downgrade against populated social/guild tables.
 - **Redis Pooling:** Shared thread-safe `ConnectionPool` configured via `REDIS_URL`, `REDIS_MAX_CONNECTIONS` (default `20`), `REDIS_SOCKET_CONNECT_TIMEOUT` (default `0.5s`), and `REDIS_SOCKET_TIMEOUT` (default `0.5s`), gracefully disconnected on shutdown.
 - **Transactional Outbox (`ADR-015`):** Controlled by `OUTBOX_ENABLED` (default `false` for synchronous compatibility) and `OUTBOX_MAX_ATTEMPTS` (default `5`). When enabled, events persist atomically with business state and are relayed via `FOR UPDATE SKIP LOCKED` with lease recovery and worker fencing inside `python -m app.scheduler.worker`.
 - **Scheduler:** Disabled by default (`ENABLE_SCHEDULER=false`) to prevent duplicate jobs across multi-worker API deployments. Enable on the dedicated scheduler worker process.

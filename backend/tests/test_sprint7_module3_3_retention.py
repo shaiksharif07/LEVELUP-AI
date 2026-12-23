@@ -306,8 +306,19 @@ def test_migration_0008_upgrade_and_safe_downgrade_guard(tmp_path: Path):
     command.downgrade(cfg, "0007_gold_ledger_retention_fk")
     command.upgrade(cfg, "0008_historical_retention_fks")
 
+    # Test historical 0008 schema deletion via raw SQL so future migrations (0009+) adding
+    # columns/tables to Profile/Guild ORM models don't break this 0008-pinned regression test.
+    from sqlalchemy import text
+
     with sf() as db:
-        u = _make_user(db, "m0008", gold=200)
+        u = User(
+            username="m0008",
+            email="m0008@levelup.ai",
+            hashed_password="h",
+            is_active=True,
+        )
+        db.add(u)
+        db.flush()
         item = InventoryItem(
             user_id=u.id,
             item_name="Mig Axe",
@@ -317,14 +328,20 @@ def test_migration_0008_upgrade_and_safe_downgrade_guard(tmp_path: Path):
             max_durability=100,
         )
         db.add(item)
-        db.commit()
-        InventoryCommandService().repair_item(
-            SQLAlchemyUnitOfWork(db), u.id, item.id, cost_paid=100
+        db.flush()
+        db.add(
+            RepairHistory(
+                user_id=u.id,
+                inventory_item_id=item.id,
+                repaired_durability=20,
+                cost_gold=100,
+            )
         )
-        u_id = u.id
+        db.commit()
+        u_id_hex = u.id.hex
 
-    with sf() as db:
-        AccountDeletionService().delete_account(SQLAlchemyUnitOfWork(db), u_id)
+    with eng.begin() as conn:
+        conn.execute(text("DELETE FROM users WHERE id = :uid"), {"uid": u_id_hex})
 
     # Downgrade MUST abort safely without deleting anonymized repair_history
     with pytest.raises(RuntimeError, match="Cannot safely downgrade 0008_historical_retention_fks"):

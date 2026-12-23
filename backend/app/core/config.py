@@ -42,6 +42,12 @@ class Settings(BaseSettings):
     # Player-to-player trading (Sprint 7 Module 2)
     TRADE_EXPIRATION_HOURS: int = 24
 
+    # Social & Guild Foundation (Sprint 7 Module 4)
+    GUILD_INVITATION_EXPIRATION_HOURS: int = 72
+    GUILD_MAX_MEMBERS_DEFAULT: int = 50
+    GUILD_MAX_MEMBERS_LIMIT: int = 200
+    SOCIAL_RATE_LIMIT_PER_MINUTE: int = 30
+
     # CORS Configuration
     ALLOWED_ORIGINS: str = ""
 

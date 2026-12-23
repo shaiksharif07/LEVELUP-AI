@@ -156,6 +156,10 @@ class Profile(Base):
         CheckConstraint("gold >= 0", name="ck_profile_gold_nonneg"),
         CheckConstraint("stat_points >= 0", name="ck_profile_stat_points_nonneg"),
         CheckConstraint("skill_points >= 0", name="ck_profile_skill_points_nonneg"),
+        CheckConstraint(
+            "profile_visibility IN ('PUBLIC', 'FRIENDS_ONLY', 'PRIVATE')",
+            name="ck_profile_visibility_valid",
+        ),
     )
 
     user_id: Mapped[uuid.UUID] = mapped_column(
@@ -182,6 +186,11 @@ class Profile(Base):
     max_energy: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
     health: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
     max_health: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
+
+    profile_visibility: Mapped[str] = mapped_column(
+        String(20), default="PUBLIC", nullable=False, index=True
+    )
+    bio: Mapped[Optional[str]] = mapped_column(String(280), nullable=True)
 
     awakened_date: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False

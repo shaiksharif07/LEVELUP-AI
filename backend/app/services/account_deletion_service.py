@@ -11,9 +11,11 @@ from app.core.events.base_event import DomainEvent
 from app.core.events.event_types import EventType
 from app.core.exceptions import ConflictException, NotFoundException
 from app.core.unit_of_work import AbstractUnitOfWork
+from app.models.social import GuildRole
 from app.models.trade import Trade, TradeStatus
 from app.models.user import RefreshToken, User
 from app.models.user import Session as UserSession
+from app.repositories.guild_repository import GuildRepository
 from app.repositories.trade_repository import TradeRepository
 
 logger = logging.getLogger(__name__)
@@ -31,8 +33,13 @@ class AccountDeletionResult:
 class AccountDeletionService:
     """Deletes a user atomically while cancelling active trades, revoking auth, and retaining history."""
 
-    def __init__(self, trade_repository: TradeRepository | None = None) -> None:
+    def __init__(
+        self,
+        trade_repository: TradeRepository | None = None,
+        guild_repository: GuildRepository | None = None,
+    ) -> None:
         self.trade_repository = trade_repository or TradeRepository()
+        self.guild_repository = guild_repository or GuildRepository()
 
     def delete_account(
         self,
@@ -73,6 +80,9 @@ class AccountDeletionService:
             if is_pg:
                 trade_stmt = trade_stmt.with_for_update()
             pending_trades = list(uow.db.execute(trade_stmt).scalars().all())
+
+            # Lock led guilds before users to stay deadlock-free with GuildService
+            led_guilds = self.guild_repository.get_leader_guilds_for_user(uow, user_id)
 
             user_stmt = select(User).where(User.id == user_id)
             if is_pg:
@@ -120,6 +130,50 @@ class AccountDeletionService:
             )
             revoked_sessions = int(sess_res.rowcount or 0)  # type: ignore[attr-defined]
             revoked_tokens = int(tok_res.rowcount or 0)  # type: ignore[attr-defined]
+
+            # Safely hand off or disband active guilds led by the deleted user
+            for guild in led_guilds:
+                successor = self.guild_repository.get_promotion_candidate(
+                    uow, guild.id, exclude_user_id=user_id
+                )
+                leader_mem = self.guild_repository.get_membership(uow, guild.id, user_id)
+                if successor is not None:
+                    if leader_mem is not None:
+                        uow.db.delete(leader_mem)
+                        uow.flush()
+                    successor.role = GuildRole.LEADER
+                    guild.leader_id = successor.user_id
+                    uow.collect_event(
+                        DomainEvent(
+                            event_type=EventType.GUILD_LEADERSHIP_TRANSFERRED,
+                            user_id=user_id,
+                            source="AccountDeletionService",
+                            data={
+                                "guild_id": str(guild.id),
+                                "old_leader_id": str(user_id),
+                                "new_leader_id": str(successor.user_id),
+                                "reason": "leader_account_deleted",
+                            },
+                        )
+                    )
+                else:
+                    self.guild_repository.cancel_pending_invitations_for_guild(
+                        uow, guild.id, now
+                    )
+                    guild.is_disbanded = True
+                    guild.disbanded_at = now
+                    guild.leader_id = None
+                    uow.collect_event(
+                        DomainEvent(
+                            event_type=EventType.GUILD_DISBANDED,
+                            user_id=user_id,
+                            source="AccountDeletionService",
+                            data={
+                                "guild_id": str(guild.id),
+                                "reason": "leader_account_deleted",
+                            },
+                        )
+                    )
 
             # Delete user row -> FK ON DELETE SET NULL anonymizes historical ledger/repair/trade records
             uow.db.delete(user)

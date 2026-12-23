@@ -78,12 +78,10 @@ def test_migration_0007_downgrade_succeeds_without_null_rows_and_aborts_with_ano
         user_id = u.id
         entry_id = entry.id
 
-    # Delete user -> ON DELETE SET NULL anonymizes row without deleting financial history
-    with sf() as db:
-        u = db.get(User, user_id)
-        assert u is not None
-        db.delete(u)
-        db.commit()
+    # Delete user via raw SQL so future migrations (0009+) adding columns to ORM
+    # models do not break this 0007-pinned foreign-key retention test.
+    with eng.begin() as conn:
+        conn.execute(text("DELETE FROM users WHERE id = :uid"), {"uid": user_id.hex})
 
     # Downgrade MUST abort with actionable RuntimeError instead of deleting the row
     with pytest.raises(RuntimeError, match="Cannot safely downgrade 0007_gold_ledger_retention_fk"):

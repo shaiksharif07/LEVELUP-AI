@@ -63,6 +63,19 @@ from app.models.skill import (
     SkillCategory,
     SkillType,
 )
+from app.models.social import (
+    FriendRequest,
+    FriendRequestStatus,
+    Friendship,
+    Guild,
+    GuildInvitation,
+    GuildInvitationStatus,
+    GuildMembership,
+    GuildRole,
+    GuildVisibility,
+    PlayerBlock,
+    ProfileVisibility,
+)
 from app.models.title import (
     HunterTitleAssociation,
     TitleModel,
@@ -173,4 +186,15 @@ __all__ = [
     "TradeStatus",
     "GoldLedgerEntry",
     "GoldTransactionType",
+    "ProfileVisibility",
+    "FriendRequestStatus",
+    "GuildRole",
+    "GuildVisibility",
+    "GuildInvitationStatus",
+    "FriendRequest",
+    "Friendship",
+    "PlayerBlock",
+    "Guild",
+    "GuildMembership",
+    "GuildInvitation",
 ]

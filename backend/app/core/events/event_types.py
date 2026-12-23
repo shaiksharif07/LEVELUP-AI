@@ -55,3 +55,22 @@ class EventType(str, Enum):
 
     # Account lifecycle events (Sprint 7 Module 3.3)
     ACCOUNT_DELETED = "account_deleted"
+
+    # Social & Guild events (Sprint 7 Module 4)
+    FRIEND_REQUEST_CREATED = "friend_request_created"
+    FRIEND_REQUEST_ACCEPTED = "friend_request_accepted"
+    FRIEND_REQUEST_REJECTED = "friend_request_rejected"
+    FRIEND_REQUEST_CANCELLED = "friend_request_cancelled"
+    FRIENDSHIP_REMOVED = "friendship_removed"
+    PLAYER_BLOCKED = "player_blocked"
+    PLAYER_UNBLOCKED = "player_unblocked"
+    GUILD_CREATED = "guild_created"
+    GUILD_UPDATED = "guild_updated"
+    GUILD_DISBANDED = "guild_disbanded"
+    GUILD_INVITATION_CREATED = "guild_invitation_created"
+    GUILD_INVITATION_ACCEPTED = "guild_invitation_accepted"
+    GUILD_INVITATION_REJECTED = "guild_invitation_rejected"
+    GUILD_INVITATION_CANCELLED = "guild_invitation_cancelled"
+    GUILD_INVITATION_EXPIRED = "guild_invitation_expired"
+    GUILD_MEMBERSHIP_CHANGED = "guild_membership_changed"
+    GUILD_LEADERSHIP_TRANSFERRED = "guild_leadership_transferred"

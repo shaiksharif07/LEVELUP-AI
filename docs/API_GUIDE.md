@@ -1,6 +1,6 @@
 # REST API Integration Guide — LEVELUP AI (Release 2 / Sprint 6)
 
-This guide describes how to integrate with the **LEVELUP AI** REST API, including **Sprint 6 Module 6: Enterprise Inventory & Equipment 2.0**.
+This guide describes how to integrate with the **LEVELUP AI** REST API, covering Release 1 foundations and **Sprint 6 Modules 6–9: Enterprise Inventory & Equipment 2.0, History, Observability & Readiness** (`80` OpenAPI paths, `82` operations).
 
 ---
 
@@ -14,7 +14,7 @@ This guide describes how to integrate with the **LEVELUP AI** REST API, includin
 
 ## 2. Standardized Response Envelope (Sprint 6)
 
-All new Sprint 6 endpoints return a consistent envelope:
+All Sprint 6 endpoints return a consistent envelope:
 
 ```json
 {
@@ -71,12 +71,14 @@ Failure responses use the same envelope with `success: false`, `data: null`, and
 - `DELETE /api/v1/inventory/items/{item_id}?quantity=` — Remove partial quantity or full stack
 - `POST /api/v1/inventory/items/{item_id}/split` — Split stack preserving stackability metadata
 - `POST /api/v1/inventory/items/merge` — Merge compatible stacks
-- `POST /api/v1/inventory/items/{item_id}/repair` — Repair durability (rejects full-durability with `409` and insufficient gold with `422`)
+- `POST /api/v1/inventory/items/{item_id}/repair` — Repair durability and atomically persist a `repair_history` entry (rejects full-durability with `409` and insufficient gold with `422`)
 - `POST /api/v1/inventory/items/{item_id}/favorite` — Toggle favorite flag
 - `POST /api/v1/inventory/items/{item_id}/lock` — Toggle lock flag
 - `GET /api/v1/inventory/capacity` — Slot capacity summary
 - `GET /api/v1/inventory/weight` — Total weight and encumbrance penalties
 - `GET /api/v1/inventory/search?q=` — Keyword and attribute search
+- `GET /api/v1/inventory/history/repairs?item_id=&page=1&page_size=20` — Paginated repair history for the authenticated hunter (`page_size` max `100`)
+- `GET /api/v1/inventory/history/trades?item_id=&role=all&page=1&page_size=20` — Paginated trade history where the authenticated hunter is sender or receiver (`role`: `all`, `sent`, `received`; `page_size` max `100`)
 
 ### 3.4 Inventory Containers (`Containers`)
 - `GET /api/v1/inventory/containers`
@@ -102,17 +104,28 @@ Failure responses use the same envelope with `success: false`, `data: null`, and
 - `POST /api/v1/loot/claim` — Atomic, DB-enforced idempotent claim backed by `loot_claims` (`UNIQUE(user_id, idempotency_key)`, returns `409` on duplicate)
 - `GET /api/v1/loot/history` — Paginated loot acquisition history
 
+### 3.8 Transactional Outbox Observability (`Observability`, ADMIN-only)
+- `GET /api/v1/observability/outbox/summary` — Aggregate status counts (`total`, `pending`, `processing`, `published`, `failed`, `expired_leases`, `retriable_pending`, `outbox_enabled`). Requires `ADMIN` role (`401` unauthenticated, `403` non-admin).
+- `GET /api/v1/observability/outbox/events?status=&event_type=&expired_only=false&page=1&page_size=20` — Paginated outbox diagnostics (`page_size` max `100`). Raw `payload` values and `user_id` PII are redacted; returns `payload_keys` only.
+
+### 3.9 System Health & Readiness (`System`)
+- `GET /health/live` — Lightweight liveness probe (always `200 OK` when process is running; does not probe DB/Redis)
+- `GET /health/ready` — Readiness probe verifying database connectivity, shared-pool Redis connectivity, scheduler state (`disabled` when `ENABLE_SCHEDULER=false`; `503` if enabled and stopped), and outbox counts (when `OUTBOX_ENABLED=true`). Returns `200 OK` when ready, `503 Service Unavailable` otherwise.
+- `GET /health`, `GET /health/db`, `GET /health/cache` — Detailed component health diagnostics
+
 ---
 
 ## 4. Database Migrations & Deployment Notes
 
-- **Alembic Baseline:** Run `alembic upgrade head` from `backend/` (revision `0001_initial_schema`, 44 tables including `loot_claims`).
-- **Scheduler:** Disabled by default (`ENABLE_SCHEDULER=false`) to prevent duplicate jobs across multi-worker API deployments. Enable on exactly one worker process.
+- **Alembic Migrations:** Run `alembic upgrade head` from `backend/` (revisions: `0001_initial_schema` → `0002_add_outbox_events` → `0003_add_outbox_lease_fields`; `45` tables including `loot_claims` and `outbox_events`).
+- **Redis Pooling:** Shared thread-safe `ConnectionPool` configured via `REDIS_URL`, `REDIS_MAX_CONNECTIONS` (default `20`), `REDIS_SOCKET_CONNECT_TIMEOUT` (default `0.5s`), and `REDIS_SOCKET_TIMEOUT` (default `0.5s`), gracefully disconnected on shutdown.
+- **Transactional Outbox (`ADR-015`):** Controlled by `OUTBOX_ENABLED` (default `false` for synchronous compatibility) and `OUTBOX_MAX_ATTEMPTS` (default `5`). When enabled, events persist atomically with business state and are relayed via `FOR UPDATE SKIP LOCKED` with lease recovery and worker fencing inside `python -m app.scheduler.worker`.
+- **Scheduler:** Disabled by default (`ENABLE_SCHEDULER=false`) to prevent duplicate jobs across multi-worker API deployments. Enable on the dedicated scheduler worker process.
 - **Security:** Production/staging startup fails fast if `JWT_SECRET_KEY` is missing, shorter than 32 characters, or matches a known default.
 
 ---
 
-## 4. OpenAPI Interactive Documentation
+## 5. OpenAPI Interactive Documentation
 
 When running in development mode (`DEBUG=True`), interactive documentation is available at:
 - **Swagger UI**: `http://localhost:8000/docs`

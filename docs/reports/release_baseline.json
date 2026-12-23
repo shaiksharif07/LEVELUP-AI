@@ -1,14 +1,23 @@
 {
-  "version": "1.0.0-stabilized-post-m6",
+  "version": "2.0.0-rc1-sprint6-m9",
+  "release_certification_status": "INFRASTRUCTURE CERTIFIED",
   "git_branch": "master",
+  "certified_code_head": "dac7dd20ee96a3dc58094b411c20a4baeee3aac5",
   "pre_stabilization_head": "6be4de6f57bf8564bfbe81edbaf2fdde34e90b97",
-  "python_version": "3.12.7",
-  "alembic_revision": "0001_initial_schema",
+  "python_version_local": "3.12.7",
+  "python_version_ci": "3.13",
+  "alembic_revision": "0003_add_outbox_lease_fields",
+  "alembic_chain": [
+    "0001_initial_schema",
+    "0002_add_outbox_events",
+    "0003_add_outbox_lease_fields"
+  ],
   "openapi_version": "3.1.0",
-  "openapi_paths_count": 76,
-  "openapi_operations_count": 78,
+  "openapi_paths_count": 80,
+  "openapi_operations_count": 82,
+  "openapi_tags_count": 15,
   "database_tables": {
-    "count": 44,
+    "count": 45,
     "tables": [
       "achievement_catalog",
       "achievements",
@@ -39,6 +48,7 @@
       "loot_drop_rules",
       "loot_tables",
       "notifications",
+      "outbox_events",
       "password_reset_tokens",
       "profiles",
       "quest_conditions",
@@ -57,7 +67,7 @@
     ]
   },
   "api_routes": {
-    "count": 78,
+    "count": 82,
     "routes": [
       "DELETE /api/v1/inventory/items/{item_id}",
       "DELETE /api/v1/users/sessions/{session_id}",
@@ -76,6 +86,8 @@
       "GET /api/v1/inventory/containers",
       "GET /api/v1/inventory/containers/{container_id}",
       "GET /api/v1/inventory/containers/{container_id}/items",
+      "GET /api/v1/inventory/history/repairs",
+      "GET /api/v1/inventory/history/trades",
       "GET /api/v1/inventory/search",
       "GET /api/v1/inventory/weight",
       "GET /api/v1/inventory/{item_id}",
@@ -84,6 +96,8 @@
       "GET /api/v1/items/rarity/{rarity}",
       "GET /api/v1/items/{item_id}",
       "GET /api/v1/loot/history",
+      "GET /api/v1/observability/outbox/events",
+      "GET /api/v1/observability/outbox/summary",
       "GET /api/v1/progression/stats",
       "GET /api/v1/quests",
       "GET /api/v1/quests/dashboard",
@@ -140,16 +154,37 @@
     ]
   },
   "test_suite": {
-    "count": 151,
-    "passed": 151,
-    "failed": 0,
-    "warnings": 19,
-    "line_coverage_pct": 89.0,
-    "postgres_integration": "unavailable (no local postgres/docker in environment)"
+    "total_collected": 186,
+    "local_sqlite_passed": 177,
+    "local_failed": 0,
+    "local_deselected_live_infra": 9,
+    "local_warnings": 4,
+    "total_statements": 8704,
+    "missed_statements": 907,
+    "line_coverage_pct": 90.0,
+    "postgres_integration_tests_collected": 7,
+    "redis_integration_tests_collected": 2,
+    "local_postgres_redis_status": "unavailable locally (deselected in fast suite); certified via GitHub Actions",
+    "ci_certified_runs": [
+      {
+        "run_id": 51130991372,
+        "head_sha": "8aff1ac65b52aa4125879eacd72738d8d5d70f58",
+        "url": "https://github.com/shaiksharif07/LEVELUP-AI/actions/runs/51130991372",
+        "conclusion": "success",
+        "scope": "Redis pooling + Sprint 6 Module 7 + Redis integration mock fix"
+      },
+      {
+        "run_id": 51133099582,
+        "head_sha": "dac7dd20ee96a3dc58094b411c20a4baeee3aac5",
+        "url": "https://github.com/shaiksharif07/LEVELUP-AI/actions/runs/51133099582",
+        "conclusion": "success",
+        "scope": "Sprint 6 Module 8 hardening and deprecation warning cleanup"
+      }
+    ]
   },
   "static_checks": {
-    "ruff": "passed (0 errors)",
-    "pyright": "passed (0 errors, 0 warnings)"
+    "ruff": "passed (0 errors, pinned ruff==0.15.21)",
+    "pyright": "passed (0 errors, 0 warnings, 0 informations)"
   },
   "environment_variables_keys": [
     "PROJECT_NAME",
@@ -161,7 +196,12 @@
     "ACCESS_TOKEN_EXPIRE_MINUTES",
     "REFRESH_TOKEN_EXPIRE_DAYS",
     "REDIS_URL",
+    "REDIS_MAX_CONNECTIONS",
+    "REDIS_SOCKET_CONNECT_TIMEOUT",
+    "REDIS_SOCKET_TIMEOUT",
     "ENABLE_SCHEDULER",
+    "OUTBOX_ENABLED",
+    "OUTBOX_MAX_ATTEMPTS",
     "ALLOWED_ORIGINS",
     "LOG_LEVEL"
   ]

@@ -4,6 +4,8 @@ import logging
 import uuid
 from typing import Any, Dict, Optional, Tuple
 
+from sqlalchemy.exc import IntegrityError
+
 from app.core.exceptions import (
     ConflictException,
     ForbiddenException,
@@ -320,74 +322,94 @@ class InventoryCommandService:
         idempotency_key: Optional[str] = None,
     ) -> Tuple[InventoryItem, int]:
         """Repair item durability, debit server-calculated gold via EconomyService, and log history."""
-        with uow:
-            item = self._get_owned_item(uow, user_id, item_id)
-            ledger_key = (
-                f"repair:{user_id}:{idempotency_key}"[:128]
-                if idempotency_key
-                else None
-            )
+        ledger_key = (
+            f"repair:{user_id}:{idempotency_key}"[:128]
+            if idempotency_key
+            else None
+        )
+        try:
+            with uow:
+                item = self._get_owned_item(uow, user_id, item_id)
 
-            if ledger_key is not None:
+                if ledger_key is not None:
+                    from app.repositories.economy_repository import EconomyRepository
+
+                    existing = EconomyRepository().get_by_idempotency_key(
+                        uow, user_id, ledger_key
+                    )
+                    if existing is not None:
+                        if (
+                            existing.reason != "item_repair"
+                            or existing.reference_id != str(item.id)
+                        ):
+                            raise ConflictException(
+                                "Idempotency key was already used for a different repair operation.",
+                                code="IDEMPOTENCY_KEY_CONFLICT",
+                            )
+                        return item, 0
+
+                if item.current_durability >= item.max_durability:
+                    raise ConflictException(
+                        f"Item '{item.item_name}' is already at full durability.",
+                        code="ITEM_FULL_DURABILITY",
+                    )
+
+                previous_durability = item.current_durability
+                required_cost = self.durability_engine.calculate_repair_cost(item)
+                res = self.durability_engine.repair_item(item, cost_paid=cost_paid)
+                if not res.success or res.data is None:
+                    raise ValidationException(
+                        res.primary_error or "Failed to repair item.",
+                        code=res.error_code or "INSUFFICIENT_GOLD",
+                    )
+
+                repaired_amount = max(0, item.max_durability - previous_durability)
+                if required_cost > 0:
+                    from app.services.economy_service import EconomyService
+
+                    EconomyService().debit_gold(
+                        uow=uow,
+                        user_id=user_id,
+                        amount=required_cost,
+                        reason="item_repair",
+                        reference_type="inventory_item",
+                        reference_id=str(item.id),
+                        idempotency_key=ledger_key,
+                        manage_uow=False,
+                    )
+
+                self.repository.save(uow, item)
+                if repaired_amount > 0:
+                    from app.repositories.history_repository import HistoryRepository
+
+                    HistoryRepository().record_repair(
+                        uow=uow,
+                        user_id=user_id,
+                        inventory_item_id=item.id,
+                        repaired_durability=repaired_amount,
+                        cost_gold=required_cost,
+                    )
+                uow.flush()
+                return item, repaired_amount
+        except IntegrityError:
+            if ledger_key is None:
+                raise
+            with uow:
                 from app.repositories.economy_repository import EconomyRepository
 
                 existing = EconomyRepository().get_by_idempotency_key(
                     uow, user_id, ledger_key
                 )
-                if existing is not None:
-                    if (
-                        existing.reason != "item_repair"
-                        or existing.reference_id != str(item.id)
-                    ):
-                        raise ConflictException(
-                            "Idempotency key was already used for a different repair operation.",
-                            code="IDEMPOTENCY_KEY_CONFLICT",
-                        )
-                    return item, 0
-
-            if item.current_durability >= item.max_durability:
-                raise ConflictException(
-                    f"Item '{item.item_name}' is already at full durability.",
-                    code="ITEM_FULL_DURABILITY",
-                )
-
-            previous_durability = item.current_durability
-            required_cost = self.durability_engine.calculate_repair_cost(item)
-            res = self.durability_engine.repair_item(item, cost_paid=cost_paid)
-            if not res.success or res.data is None:
-                raise ValidationException(
-                    res.primary_error or "Failed to repair item.",
-                    code=res.error_code or "INSUFFICIENT_GOLD",
-                )
-
-            repaired_amount = max(0, item.max_durability - previous_durability)
-            if required_cost > 0:
-                from app.services.economy_service import EconomyService
-
-                EconomyService().debit_gold(
-                    uow=uow,
-                    user_id=user_id,
-                    amount=required_cost,
-                    reason="item_repair",
-                    reference_type="inventory_item",
-                    reference_id=str(item.id),
-                    idempotency_key=ledger_key,
-                    manage_uow=False,
-                )
-
-            self.repository.save(uow, item)
-            if repaired_amount > 0:
-                from app.repositories.history_repository import HistoryRepository
-
-                HistoryRepository().record_repair(
-                    uow=uow,
-                    user_id=user_id,
-                    inventory_item_id=item.id,
-                    repaired_durability=repaired_amount,
-                    cost_gold=required_cost,
-                )
-            uow.flush()
-            return item, repaired_amount
+                if existing is None or (
+                    existing.reason != "item_repair"
+                    or existing.reference_id != str(item_id)
+                ):
+                    raise ConflictException(
+                        "Idempotency key was already used for a different repair operation.",
+                        code="IDEMPOTENCY_KEY_CONFLICT",
+                    )
+                item = self._get_owned_item(uow, user_id, item_id)
+                return item, 0
 
     def create_container(
         self,

@@ -337,3 +337,101 @@ def test_migration_0008_upgrade_and_safe_downgrade_guard(tmp_path: Path):
         assert rows[0].inventory_item_id is None
         assert rows[0].cost_gold == 100
     eng.dispose()
+
+
+def test_deleted_user_tokens_and_sessions_are_rejected(client: TestClient, db_session: Session):
+    """Deleted users cannot access protected routes or refresh revoked sessions."""
+    from app.core.security import generate_secure_token, hash_token
+
+    alice = _make_user(db_session, "auth_del", gold=100)
+    access_token = create_access_token(str(alice.id), alice.role.value)
+    raw_refresh = generate_secure_token()
+    now = datetime.now(timezone.utc)
+    sess = UserSession(
+        user_id=alice.id,
+        device_name="Desktop",
+        browser="Firefox",
+        os="Linux",
+        ip_address="127.0.0.1",
+        expires_at=now + timedelta(days=7),
+        is_revoked=False,
+    )
+    db_session.add(sess)
+    db_session.flush()
+    db_session.add(
+        RefreshToken(
+            session_id=sess.id,
+            token_hash=hash_token(raw_refresh),
+            expires_at=now + timedelta(days=7),
+        )
+    )
+    db_session.commit()
+
+    # Valid before deletion
+    assert client.get(
+        "/api/v1/economy/balance",
+        headers={"Authorization": f"Bearer {access_token}"},
+    ).status_code == 200
+
+    AccountDeletionService().delete_account(SQLAlchemyUnitOfWork(db_session), alice.id)
+
+    # Access token rejected after deletion (401)
+    assert client.get(
+        "/api/v1/economy/balance",
+        headers={"Authorization": f"Bearer {access_token}"},
+    ).status_code == 401
+
+    # Refresh token rejected after deletion (401)
+    assert client.post(
+        "/api/v1/auth/refresh",
+        json={"refresh_token": raw_refresh},
+    ).status_code == 401
+
+
+def test_concurrent_repair_idempotency_never_double_charges(tmp_path: Path):
+    """Concurrent repair requests with the same idempotency key charge exactly once."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    _, eng, sf = _sqlite_fk_session_factory(tmp_path / "rep_race.db")
+    Base.metadata.create_all(eng)
+
+    with sf() as db:
+        alice = _make_user(db, "rep_race", gold=500)
+        item = InventoryItem(
+            user_id=alice.id,
+            item_name="Race Helm",
+            item_type=ItemType.ARMOR,
+            category=ItemCategory.ARMOR,
+            current_durability=80,
+            max_durability=100,
+        )
+        db.add(item)
+        db.commit()
+        alice_id, item_id = alice.id, item.id
+
+    barrier = threading.Barrier(4)
+
+    def _attempt(_idx: int) -> int:
+        barrier.wait()
+        with sf() as s:
+            _item, pts = InventoryCommandService().repair_item(
+                SQLAlchemyUnitOfWork(s),
+                alice_id,
+                item_id,
+                cost_paid=100,
+                idempotency_key="concurrent-rep-1",
+            )
+            return pts
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        repaired_list = list(pool.map(_attempt, range(4)))
+
+    assert repaired_list.count(20) == 1
+    assert repaired_list.count(0) == 3
+
+    with sf() as db:
+        assert EconomyService().get_balance(SQLAlchemyUnitOfWork(db), alice_id) == 400
+        assert len(db.execute(select(RepairHistory)).scalars().all()) == 1
+        assert len(db.execute(select(GoldLedgerEntry)).scalars().all()) == 1
+    eng.dispose()

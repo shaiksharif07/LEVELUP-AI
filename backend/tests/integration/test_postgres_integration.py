@@ -787,3 +787,81 @@ def test_pg_account_deletion_preserves_history_and_0008_downgrade_guard(
         for le in db.execute(select(GoldLedgerEntry).where(GoldLedgerEntry.user_id.is_(None))).scalars().all():
             db.delete(le)
         db.commit()
+
+
+def test_pg_account_delete_racing_trade_accept(pg_session_factory):
+    """Prove PG15 concurrent account deletion vs trade acceptance leaves consistent ownership and balances."""
+    with pg_session_factory() as db:
+        alice = _create_user_and_profile(db)
+        bob = _create_user_and_profile(db)
+        item = InventoryItem(
+            user_id=alice.id,
+            item_name="PG Race Delete Sword",
+            item_type=ItemType.WEAPON,
+            category=ItemCategory.WEAPON,
+            tradeable=True,
+        )
+        db.add(item)
+        db.commit()
+        alice_id, bob_id, item_id = alice.id, bob.id, item.id
+
+    with pg_session_factory() as db:
+        trade = TradeService().create_trade(
+            SQLAlchemyUnitOfWork(db),
+            alice_id,
+            bob_id,
+            [item_id],
+            [],
+            initiator_gold=10,
+            counterparty_gold=40,
+        )
+        trade_id = trade.id
+
+    barrier = threading.Barrier(2)
+
+    def _delete() -> str:
+        barrier.wait()
+        with pg_session_factory() as s:
+            try:
+                AccountDeletionService().delete_account(
+                    SQLAlchemyUnitOfWork(s), alice_id, cancel_active_trades=True
+                )
+                return "deleted"
+            except Exception as exc:
+                return f"delete_err:{type(exc).__name__}"
+
+    def _accept() -> str:
+        barrier.wait()
+        with pg_session_factory() as s:
+            try:
+                TradeService().accept_trade(SQLAlchemyUnitOfWork(s), trade_id, bob_id)
+                return "accepted"
+            except Exception as exc:
+                return f"accept_err:{type(exc).__name__}"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_del = pool.submit(_delete)
+        f_acc = pool.submit(_accept)
+        del_res = f_del.result()
+        acc_res = f_acc.result()
+
+    assert del_res == "deleted"
+    with pg_session_factory() as db:
+        assert db.get(User, alice_id) is None
+        bob_prof = db.execute(select(Profile).where(Profile.user_id == bob_id)).scalar_one()
+        reloaded_item = db.get(InventoryItem, item_id)
+        if acc_res == "accepted":
+            # Trade settled cleanly before deletion: Bob owns item & paid net 30 gold (100 - 40 + 10 = 70)
+            assert bob_prof.gold == 70
+            assert reloaded_item is not None and reloaded_item.user_id == bob_id
+        else:
+            # Trade cancelled by deletion: Bob kept all 100 gold and never received item
+            assert bob_prof.gold == 100
+            assert reloaded_item is None
+
+        # Clean up anonymized ledger/history rows
+        for le in db.execute(select(GoldLedgerEntry).where(GoldLedgerEntry.user_id.is_(None))).scalars().all():
+            db.delete(le)
+        for th in db.execute(select(TradeHistory).where(TradeHistory.sender_id.is_(None))).scalars().all():
+            db.delete(th)
+        db.commit()

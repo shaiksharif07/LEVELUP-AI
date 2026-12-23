@@ -10,6 +10,7 @@ from app.models.dungeon import (
     DungeonRaidStatus,
     DungeonTemplate,
 )
+from app.models.economy import GoldLedgerEntry, GoldTransactionType
 from app.models.equipment import (
     ConsumableEffectType,
     Equipment,
@@ -170,4 +171,6 @@ __all__ = [
     "OutboxStatus",
     "Trade",
     "TradeStatus",
+    "GoldLedgerEntry",
+    "GoldTransactionType",
 ]

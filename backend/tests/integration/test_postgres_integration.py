@@ -24,6 +24,7 @@ from app.core.events.base_event import DomainEvent
 from app.core.events.event_types import EventType
 from app.core.exceptions import ConflictException
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
+from app.models.economy import GoldLedgerEntry, GoldTransactionType
 from app.models.equipment import (
     Equipment,
     EquipmentSlot,
@@ -43,6 +44,7 @@ from app.models.user import HunterRank, InventoryItem, ItemType, Profile, User
 from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
 from app.repositories.loot_repository import SQLAlchemyLootRepository
 from app.repositories.outbox_repository import OutboxRepository
+from app.services.economy_service import EconomyService
 from app.services.loot_service import LootService
 from app.services.trade_service import TradeService
 
@@ -102,9 +104,10 @@ def _create_user_and_profile(db) -> User:
 def test_pg_schema_and_all_tables_created(pg_engine, pg_migrated):
     table_names = set(inspect(pg_engine).get_table_names()) - {"alembic_version"}
     assert table_names == set(Base.metadata.tables.keys())
-    assert len(table_names) == 46
+    assert len(table_names) == 47
     assert "outbox_events" in table_names
     assert "trades" in table_names
+    assert "gold_ledger" in table_names
 
 
 def test_pg_constraints_and_rollback(pg_session_factory):
@@ -589,3 +592,81 @@ def test_pg_trade_accept_racing_expiration_and_capacity(pg_session_factory):
             TradeService().accept_trade(
                 uow=SQLAlchemyUnitOfWork(db), trade_id=exp_trade_id, actor_id=bob_id
             )
+
+
+def test_pg_economy_concurrent_debits_transfers_and_idempotency(pg_session_factory):
+    """Verify PG15 row locks + UNIQUE(user_id, idempotency_key) enforce exact gold conservation."""
+    from app.core.exceptions import ValidationException
+
+    with pg_session_factory() as db:
+        alice = _create_user_and_profile(db)
+        bob = _create_user_and_profile(db)
+        alice_id, bob_id = alice.id, bob.id
+
+    # 1. Concurrent idempotent credits grant exactly once
+    idem_key = f"pg-credit-{uuid.uuid4().hex}"
+    barrier_c = threading.Barrier(5)
+
+    def _credit(_i: int) -> uuid.UUID:
+        barrier_c.wait()
+        with pg_session_factory() as session:
+            entry = EconomyService().credit_gold(
+                SQLAlchemyUnitOfWork(session),
+                alice_id,
+                50,
+                "pg_idem_credit",
+                idempotency_key=idem_key,
+            )
+            return entry.id
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        credit_ids = list(pool.map(_credit, range(5)))
+    assert len(set(credit_ids)) == 1
+
+    # Alice now has 150 gold; 5 concurrent debits of 60 -> exactly 2 succeed (120), 3 fail (30 left)
+    barrier_d = threading.Barrier(5)
+
+    def _debit(_i: int) -> str:
+        barrier_d.wait()
+        with pg_session_factory() as session:
+            try:
+                EconomyService().debit_gold(
+                    SQLAlchemyUnitOfWork(session), alice_id, 60, "pg_race_debit"
+                )
+                return "ok"
+            except ValidationException:
+                return "insufficient"
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        debit_results = list(pool.map(_debit, range(5)))
+    assert debit_results.count("ok") == 2
+    assert debit_results.count("insufficient") == 3
+
+    # 2. Concurrent opposite transfers (alice->bob 10, bob->alice 10) never deadlock & conserve total
+    barrier_t = threading.Barrier(4)
+
+    def _transfer(idx: int) -> None:
+        barrier_t.wait()
+        sender, receiver = (alice_id, bob_id) if idx % 2 == 0 else (bob_id, alice_id)
+        with pg_session_factory() as session:
+            EconomyService().transfer_gold(
+                SQLAlchemyUnitOfWork(session), sender, receiver, 10, "pg_swap"
+            )
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(_transfer, range(4)))
+
+    with pg_session_factory() as db:
+        alice_prof = db.execute(select(Profile).where(Profile.user_id == alice_id)).scalar_one()
+        bob_prof = db.execute(select(Profile).where(Profile.user_id == bob_id)).scalar_one()
+        assert alice_prof.gold == 30
+        assert bob_prof.gold == 100
+        # Verify ledger entries match balance exactly
+        entries = db.execute(
+            select(GoldLedgerEntry).where(GoldLedgerEntry.user_id == alice_id)
+        ).scalars().all()
+        net = sum(
+            e.amount if e.transaction_type in (GoldTransactionType.CREDIT, GoldTransactionType.TRANSFER_IN) else -e.amount
+            for e in entries
+        )
+        assert 100 + net == alice_prof.gold

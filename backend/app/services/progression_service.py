@@ -17,6 +17,7 @@ from app.repositories.hunter_attribute_repository import (
     SQLAlchemyHunterAttributeRepository,
 )
 from app.repositories.title_repository import SQLAlchemyTitleRepository
+from app.services.economy_service import EconomyService
 from app.services.equipment_service import EquipmentQueryService
 from app.services.level_service import LevelService
 
@@ -40,6 +41,7 @@ class ProgressionService:
         self.equipment_repo = SQLAlchemyEquipmentRepository()
         self.title_repo = SQLAlchemyTitleRepository()
         self.equipment_query = EquipmentQueryService(equipment_repository=self.equipment_repo)
+        self.economy_service = EconomyService()
 
     def process_progression_reward(
         self,
@@ -67,7 +69,17 @@ class ProgressionService:
             if not profile:
                 raise ValueError("Hunter profile not found.")
 
-            profile.gold += gold_gained
+            if gold_gained > 0:
+                self.economy_service.credit_gold(
+                    uow=uow,
+                    user_id=user_id,
+                    amount=gold_gained,
+                    reason=source,
+                    reference_type="progression",
+                    reference_id=source,
+                    manage_uow=False,
+                )
+                uow.db.refresh(profile)
 
             # 2. Gather Attributes
             attr_records = self.attribute_repo.list_attributes_for_user(uow, user_id)

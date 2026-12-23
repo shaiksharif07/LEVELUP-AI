@@ -5,6 +5,7 @@ from app.api.endpoints import (
     consumables,
     containers,
     dungeons,
+    economy,
     equipment,
     hunter,
     inventory,
@@ -32,5 +33,6 @@ api_router.include_router(inventory.router, prefix="/inventory", tags=["Inventor
 api_router.include_router(equipment.router, prefix="/equipment", tags=["Equipment"])
 api_router.include_router(loot.router, prefix="/loot", tags=["Loot"])
 api_router.include_router(trades.router, prefix="/trades", tags=["Trades"])
+api_router.include_router(economy.router, prefix="/economy", tags=["Economy"])
 api_router.include_router(observability.router, prefix="/observability", tags=["Observability"])
 api_router.include_router(progression.router, prefix="/progression", tags=["Hunter Progression"])

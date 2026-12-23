@@ -47,3 +47,8 @@ class EventType(str, Enum):
     TRADE_REJECTED = "trade_rejected"
     TRADE_CANCELLED = "trade_cancelled"
     TRADE_EXPIRED = "trade_expired"
+
+    # Economy / gold ledger events (Sprint 7 Module 3)
+    GOLD_CREDITED = "gold_credited"
+    GOLD_DEBITED = "gold_debited"
+    GOLD_TRANSFERRED = "gold_transferred"

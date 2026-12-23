@@ -25,6 +25,7 @@ from app.policies.inventory_capacity_policy import InventoryCapacityPolicy
 from app.policies.trading_policy import TradingPolicy
 from app.policies.weight_limit_policy import WeightLimitPolicy
 from app.repositories.trade_repository import TradeRepository
+from app.services.economy_service import EconomyService
 from app.services.inventory_query_service import InventoryQueryService
 
 
@@ -38,12 +39,14 @@ class TradeService:
         capacity_policy: Optional[InventoryCapacityPolicy] = None,
         weight_policy: Optional[WeightLimitPolicy] = None,
         weight_engine: Optional[WeightEngine] = None,
+        economy_service: Optional[EconomyService] = None,
     ) -> None:
         self.repository = trade_repository or TradeRepository()
         self.trading_policy = trading_policy or TradingPolicy()
         self.capacity_policy = capacity_policy or InventoryCapacityPolicy()
         self.weight_policy = weight_policy or WeightLimitPolicy()
         self.weight_engine = weight_engine or WeightEngine()
+        self.economy_service = economy_service or EconomyService()
 
     @staticmethod
     def _is_expired(trade: Trade, now: datetime) -> bool:
@@ -422,13 +425,31 @@ class TradeService:
                         code="TRADE_ALREADY_RESOLVED",
                     )
 
-                # Transfer gold atomically
-                init_profile.gold = (
-                    init_profile.gold - trade.initiator_gold + trade.counterparty_gold
-                )
-                cp_profile.gold = (
-                    cp_profile.gold - trade.counterparty_gold + trade.initiator_gold
-                )
+                # Transfer gold atomically through centralized EconomyService (writes immutable gold_ledger)
+                if trade.initiator_gold > 0:
+                    self.economy_service.transfer_gold(
+                        uow=uow,
+                        sender_id=trade.initiator_id,
+                        receiver_id=trade.counterparty_id,
+                        amount=trade.initiator_gold,
+                        reason="trade_settlement",
+                        reference_type="trade",
+                        reference_id=str(trade.id),
+                        idempotency_key=f"trade:{trade.id}:init_to_cp",
+                        manage_uow=False,
+                    )
+                if trade.counterparty_gold > 0:
+                    self.economy_service.transfer_gold(
+                        uow=uow,
+                        sender_id=trade.counterparty_id,
+                        receiver_id=trade.initiator_id,
+                        amount=trade.counterparty_gold,
+                        reason="trade_settlement",
+                        reference_type="trade",
+                        reference_id=str(trade.id),
+                        idempotency_key=f"trade:{trade.id}:cp_to_init",
+                        manage_uow=False,
+                    )
 
                 # Transfer items and record trade_history entries
                 for item in init_items:

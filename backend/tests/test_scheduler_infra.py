@@ -185,12 +185,13 @@ def test_scheduler_bootstrap():
     assert isinstance(bootstrapper.scheduler, APSchedulerScheduler)
 
     health = bootstrapper.scheduler.health()
-    assert health.registered_jobs == 3
+    assert health.registered_jobs == 4
 
     registered_ids = [j.job_id for j in health.jobs]
     assert "daily_reset" in registered_ids
     assert "weekly_reset" in registered_ids
     assert "monthly_reset" in registered_ids
+    assert "trade_expiration" in registered_ids
 
     bootstrapper.bootstrap()
     assert bootstrapper.scheduler.is_running() is True

@@ -15,3 +15,5 @@ class SchedulerSettings(BaseSettings):
     outbox_poll_seconds: int = 5
     outbox_batch_size: int = 50
     outbox_lease_seconds: int = 60
+    trade_expiration_poll_seconds: int = 60
+    trade_expiration_batch_size: int = 100

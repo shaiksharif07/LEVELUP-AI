@@ -27,6 +27,7 @@ class TradeStatus(str, Enum):
     ACCEPTED = "ACCEPTED"
     REJECTED = "REJECTED"
     CANCELLED = "CANCELLED"
+    EXPIRED = "EXPIRED"
 
 
 def _utc_now() -> datetime:
@@ -54,6 +55,7 @@ class Trade(Base):
         ),
         Index("ix_trades_initiator_status", "initiator_id", "status"),
         Index("ix_trades_counterparty_status", "counterparty_id", "status"),
+        Index("ix_trades_status_expires_at", "status", "expires_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -95,4 +97,7 @@ class Trade(Base):
     )
     resolved_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
     )

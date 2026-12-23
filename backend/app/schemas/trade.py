@@ -42,6 +42,7 @@ class TradeResponseSchema(BaseModel):
     created_at: datetime
     updated_at: datetime
     resolved_at: Optional[datetime] = None
+    expires_at: Optional[datetime] = None
 
 
 class TradeListResponse(BaseModel):

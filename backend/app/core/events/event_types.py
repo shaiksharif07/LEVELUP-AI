@@ -46,3 +46,4 @@ class EventType(str, Enum):
     TRADE_ACCEPTED = "trade_accepted"
     TRADE_REJECTED = "trade_rejected"
     TRADE_CANCELLED = "trade_cancelled"
+    TRADE_EXPIRED = "trade_expired"

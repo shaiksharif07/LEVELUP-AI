@@ -4,6 +4,7 @@ from app.scheduler.jobs.base_job import AbstractJob
 from app.scheduler.jobs.daily_reset import DailyResetJob
 from app.scheduler.jobs.monthly_reset import MonthlyResetJob
 from app.scheduler.jobs.outbox_relay import OutboxRelayJob
+from app.scheduler.jobs.trade_expiration import TradeExpirationJob
 from app.scheduler.jobs.weekly_reset import WeeklyResetJob
 from app.scheduler.registry import JobRegistry
 from app.scheduler.scheduler import APSchedulerScheduler
@@ -13,7 +14,12 @@ class SchedulerBootstrap:
     def __init__(self, outbox_enabled: bool | None = None) -> None:
         self._settings = SchedulerSettings()
         self._scheduler = APSchedulerScheduler(self._settings)
-        jobs: list[AbstractJob] = [DailyResetJob(), WeeklyResetJob(), MonthlyResetJob()]
+        jobs: list[AbstractJob] = [
+            DailyResetJob(),
+            WeeklyResetJob(),
+            MonthlyResetJob(),
+            TradeExpirationJob(),
+        ]
         enable_outbox = (
             settings.OUTBOX_ENABLED if outbox_enabled is None else outbox_enabled
         )

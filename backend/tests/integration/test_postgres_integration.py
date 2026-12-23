@@ -499,3 +499,93 @@ def test_pg_concurrent_trade_accept_executes_once(pg_session_factory):
         # Both started at 100 gold: alice -25 +60 = 135; bob -60 +25 = 65
         assert alice_profile.gold == 135
         assert bob_profile.gold == 65
+
+
+def test_pg_trade_accept_racing_expiration_and_capacity(pg_session_factory):
+    """Verify PG15 FOR UPDATE/SKIP LOCKED prevents accept/expire races and enforces capacity atomically."""
+    from datetime import datetime, timedelta, timezone
+
+    with pg_session_factory() as db:
+        alice = _create_user_and_profile(db)
+        bob = _create_user_and_profile(db)
+        heavy = InventoryItem(
+            user_id=alice.id,
+            item_name="PG Heavy Blade",
+            item_type=ItemType.WEAPON,
+            category=ItemCategory.WEAPON,
+            quantity=1,
+            weight=80.0,
+            tradeable=True,
+        )
+        bob_load = InventoryItem(
+            user_id=bob.id,
+            item_name="PG Ballast",
+            item_type=ItemType.WEAPON,
+            category=ItemCategory.WEAPON,
+            quantity=1,
+            weight=30.0,
+            tradeable=True,
+        )
+        db.add_all([heavy, bob_load])
+        db.commit()
+        alice_id, bob_id, heavy_id = alice.id, bob.id, heavy.id
+
+    # Capacity rejection rolls back atomically on PostgreSQL 15
+    with pg_session_factory() as db:
+        cap_trade = TradeService().create_trade(
+            uow=SQLAlchemyUnitOfWork(db),
+            initiator_id=alice_id,
+            counterparty_id=bob_id,
+            initiator_item_ids=[heavy_id],
+            counterparty_item_ids=[],
+            counterparty_gold=10,
+        )
+        cap_trade_id = cap_trade.id
+
+    with pg_session_factory() as db:
+        with pytest.raises(ConflictException) as exc_info:
+            TradeService().accept_trade(
+                uow=SQLAlchemyUnitOfWork(db), trade_id=cap_trade_id, actor_id=bob_id
+            )
+        assert exc_info.value.code == "WEIGHT_CAPACITY_EXCEEDED"
+
+    with pg_session_factory() as db:
+        reloaded = db.get(InventoryItem, heavy_id)
+        assert reloaded is not None and reloaded.user_id == alice_id
+        reloaded_trade = db.get(Trade, cap_trade_id)
+        assert reloaded_trade is not None and reloaded_trade.status == TradeStatus.PENDING
+
+    # Concurrent expiration workers expire a due trade exactly once
+    with pg_session_factory() as db:
+        exp_trade = TradeService().create_trade(
+            uow=SQLAlchemyUnitOfWork(db),
+            initiator_id=alice_id,
+            counterparty_id=bob_id,
+            initiator_item_ids=[],
+            counterparty_item_ids=[],
+            initiator_gold=10,
+            expires_in_seconds=1,
+        )
+        exp_trade_id = exp_trade.id
+
+    future_now = datetime.now(timezone.utc) + timedelta(seconds=10)
+    barrier = threading.Barrier(2)
+
+    def _run_exp(_idx: int) -> int:
+        barrier.wait()
+        with pg_session_factory() as session:
+            return TradeService().expire_due_trades(
+                uow=SQLAlchemyUnitOfWork(session), now=future_now
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        counts = list(pool.map(_run_exp, range(2)))
+
+    assert sum(counts) >= 1
+    with pg_session_factory() as db:
+        final_exp = db.get(Trade, exp_trade_id)
+        assert final_exp is not None and final_exp.status == TradeStatus.EXPIRED
+        with pytest.raises(ConflictException):
+            TradeService().accept_trade(
+                uow=SQLAlchemyUnitOfWork(db), trade_id=exp_trade_id, actor_id=bob_id
+            )

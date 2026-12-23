@@ -1,11 +1,13 @@
-"""Application service for atomic player-to-player trading (Sprint 7 Module 1)."""
+"""Application service for atomic player-to-player trading (Sprint 7 Modules 1 & 2)."""
 
 import uuid
-from datetime import datetime, timezone
-from typing import List, Optional, Tuple
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from typing import List, Optional, Set, Tuple, cast
 
 from sqlalchemy.exc import IntegrityError
 
+from app.core.config import settings
 from app.core.events.base_event import DomainEvent
 from app.core.events.event_types import EventType
 from app.core.exceptions import (
@@ -15,22 +17,43 @@ from app.core.exceptions import (
     ValidationException,
 )
 from app.core.unit_of_work import AbstractUnitOfWork
+from app.engines.weight_engine import WeightEngine
+from app.models.inventory import InventoryContainer
 from app.models.trade import Trade, TradeStatus
 from app.models.user import InventoryItem
+from app.policies.inventory_capacity_policy import InventoryCapacityPolicy
 from app.policies.trading_policy import TradingPolicy
+from app.policies.weight_limit_policy import WeightLimitPolicy
 from app.repositories.trade_repository import TradeRepository
+from app.services.inventory_query_service import InventoryQueryService
 
 
 class TradeService:
-    """Orchestrates trade initiation, acceptance (atomic swap), rejection, cancellation, and queries."""
+    """Orchestrates trade initiation, atomic acceptance (with capacity checks), rejection, cancellation, expiration, and queries."""
 
     def __init__(
         self,
         trade_repository: Optional[TradeRepository] = None,
         trading_policy: Optional[TradingPolicy] = None,
+        capacity_policy: Optional[InventoryCapacityPolicy] = None,
+        weight_policy: Optional[WeightLimitPolicy] = None,
+        weight_engine: Optional[WeightEngine] = None,
     ) -> None:
         self.repository = trade_repository or TradeRepository()
         self.trading_policy = trading_policy or TradingPolicy()
+        self.capacity_policy = capacity_policy or InventoryCapacityPolicy()
+        self.weight_policy = weight_policy or WeightLimitPolicy()
+        self.weight_engine = weight_engine or WeightEngine()
+
+    @staticmethod
+    def _is_expired(trade: Trade, now: datetime) -> bool:
+        if trade.expires_at is None:
+            return False
+        expires = trade.expires_at
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        ref = now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now
+        return expires <= ref
 
     def _validate_item_eligibility(
         self, item: InventoryItem, expected_owner_id: uuid.UUID
@@ -45,6 +68,64 @@ class TradeService:
             raise ValidationException(
                 decision.reason or f"Item '{item.item_name}' cannot be traded.",
                 code=decision.code or "ITEM_UNTRADEABLE",
+            )
+
+    def _validate_receiver_capacity(
+        self,
+        uow: AbstractUnitOfWork,
+        receiver_id: uuid.UUID,
+        outgoing_ids: Set[uuid.UUID],
+        incoming_items: List[InventoryItem],
+        label: str,
+    ) -> None:
+        """Validate post-trade slot and weight capacity for a participant using existing policies."""
+        if not incoming_items:
+            return
+
+        current_items = self.repository.list_user_inventory_for_update(uow, receiver_id)
+        remaining_items = [item for item in current_items if item.id not in outgoing_ids]
+
+        primary_container = self.repository.get_primary_container_for_update(
+            uow, receiver_id
+        )
+        max_slots = (
+            primary_container.slot_capacity
+            if primary_container is not None
+            else InventoryQueryService.DEFAULT_MAX_SLOTS
+        )
+        max_weight = (
+            primary_container.max_weight
+            if primary_container is not None
+            else InventoryQueryService.DEFAULT_MAX_WEIGHT
+        )
+
+        current_weight = self.weight_engine.calculate_total_weight(remaining_items)
+        incoming_weight = self.weight_engine.calculate_total_weight(incoming_items)
+
+        # Lightweight snapshot avoids attaching ORM back-references onto live InventoryItem rows
+        snapshot = cast(
+            InventoryContainer,
+            SimpleNamespace(
+                name=f"{label} Inventory",
+                slot_capacity=max_slots,
+                max_weight=max_weight,
+                current_weight=current_weight,
+                items=remaining_items,
+            ),
+        )
+
+        slot_decision = self.capacity_policy.evaluate(snapshot, len(incoming_items))
+        if not slot_decision.granted:
+            raise ConflictException(
+                slot_decision.reason or f"{label} inventory slot capacity exceeded.",
+                code="INVENTORY_CAPACITY_EXCEEDED",
+            )
+
+        weight_decision = self.weight_policy.evaluate(snapshot, incoming_weight)
+        if not weight_decision.granted:
+            raise ConflictException(
+                weight_decision.reason or f"{label} inventory weight capacity exceeded.",
+                code="WEIGHT_CAPACITY_EXCEEDED",
             )
 
     @staticmethod
@@ -70,6 +151,22 @@ class TradeService:
             )
         return sorted(initiator_item_ids), sorted(counterparty_item_ids)
 
+    def _transition_expired_and_commit(
+        self, uow: AbstractUnitOfWork, trade: Trade, now: datetime
+    ) -> None:
+        if self.repository.claim_pending_transition(
+            uow, trade.id, TradeStatus.EXPIRED, now
+        ):
+            uow.collect_event(
+                DomainEvent(
+                    event_type=EventType.TRADE_EXPIRED,
+                    user_id=trade.initiator_id,
+                    source="TradeService",
+                    data={"trade_id": str(trade.id)},
+                )
+            )
+        uow.commit()
+
     def create_trade(
         self,
         uow: AbstractUnitOfWork,
@@ -81,8 +178,9 @@ class TradeService:
         counterparty_gold: int = 0,
         idempotency_key: Optional[str] = None,
         message: Optional[str] = None,
+        expires_in_seconds: Optional[int] = None,
     ) -> Trade:
-        """Create a PENDING trade offer after validating participants, items, and initiator gold."""
+        """Create a PENDING trade offer with an expiration timestamp."""
         if initiator_id == counterparty_id:
             raise ValidationException(
                 "You cannot initiate a trade with yourself.",
@@ -107,6 +205,14 @@ class TradeService:
                 "A trade must include at least one item or non-zero currency amount.",
                 code="EMPTY_TRADE",
             )
+
+        now = datetime.now(timezone.utc)
+        ttl_seconds = (
+            expires_in_seconds
+            if expires_in_seconds is not None
+            else max(1, settings.TRADE_EXPIRATION_HOURS) * 3600
+        )
+        expires_at = now + timedelta(seconds=ttl_seconds)
 
         with uow:
             if idempotency_key:
@@ -174,6 +280,7 @@ class TradeService:
                 status=TradeStatus.PENDING,
                 idempotency_key=idempotency_key,
                 message=message,
+                expires_at=expires_at,
             )
             self.repository.save(uow, trade)
             try:
@@ -194,6 +301,7 @@ class TradeService:
                         "counterparty_id": str(counterparty_id),
                         "initiator_gold": initiator_gold,
                         "counterparty_gold": counterparty_gold,
+                        "expires_at": expires_at.isoformat(),
                     },
                 )
             )
@@ -201,9 +309,16 @@ class TradeService:
             return trade
 
     def accept_trade(
-        self, uow: AbstractUnitOfWork, trade_id: uuid.UUID, actor_id: uuid.UUID
+        self,
+        uow: AbstractUnitOfWork,
+        trade_id: uuid.UUID,
+        actor_id: uuid.UUID,
+        now: Optional[datetime] = None,
     ) -> Trade:
-        """Atomically execute both sides of a PENDING trade with deadlock-free locking."""
+        """Atomically execute both sides of a PENDING trade with capacity checks and deadlock-free locks."""
+        current_time = now or datetime.now(timezone.utc)
+        expired_during_check = False
+
         with uow:
             trade = self.repository.get_by_id(uow, trade_id, for_update=True)
             if trade is None:
@@ -218,134 +333,174 @@ class TradeService:
                     f"Trade is already {trade.status.value} and cannot be accepted.",
                     code="TRADE_ALREADY_RESOLVED",
                 )
+            if self._is_expired(trade, current_time):
+                self._transition_expired_and_commit(uow, trade, current_time)
+                expired_during_check = True
+            else:
+                init_ids = [uuid.UUID(x) for x in (trade.initiator_item_ids or [])]
+                cp_ids = [uuid.UUID(x) for x in (trade.counterparty_item_ids or [])]
+                init_ids, cp_ids = self._normalize_item_ids(init_ids, cp_ids)
 
-            init_ids = [uuid.UUID(x) for x in (trade.initiator_item_ids or [])]
-            cp_ids = [uuid.UUID(x) for x in (trade.counterparty_item_ids or [])]
-            init_ids, cp_ids = self._normalize_item_ids(init_ids, cp_ids)
-
-            profiles = self.repository.get_profiles_for_update(
-                uow, [trade.initiator_id, trade.counterparty_id]
-            )
-            init_profile = profiles.get(trade.initiator_id)
-            cp_profile = profiles.get(trade.counterparty_id)
-            if init_profile is None or cp_profile is None:
-                raise NotFoundException(
-                    "One or both trader profiles are missing.",
-                    code="PROFILE_NOT_FOUND",
+                # Deterministic lock ordering: profiles ASC, then inventories/items ASC
+                profiles = self.repository.get_profiles_for_update(
+                    uow, [trade.initiator_id, trade.counterparty_id]
                 )
-            if init_profile.gold < trade.initiator_gold:
-                raise ValidationException(
-                    "Initiator no longer has sufficient gold to complete this trade.",
-                    code="INSUFFICIENT_GOLD",
-                )
-            if cp_profile.gold < trade.counterparty_gold:
-                raise ValidationException(
-                    "Insufficient gold balance to accept this trade.",
-                    code="INSUFFICIENT_GOLD",
-                )
-
-            items_map = self.repository.get_items_for_update(uow, init_ids + cp_ids)
-            init_items: List[InventoryItem] = []
-            for item_id in init_ids:
-                item = items_map.get(item_id)
-                if item is None:
+                init_profile = profiles.get(trade.initiator_id)
+                cp_profile = profiles.get(trade.counterparty_id)
+                if init_profile is None or cp_profile is None:
                     raise NotFoundException(
-                        f"Initiator item '{item_id}' is no longer available.",
-                        code="ITEM_NOT_FOUND",
+                        "One or both trader profiles are missing.",
+                        code="PROFILE_NOT_FOUND",
                     )
-                self._validate_item_eligibility(item, trade.initiator_id)
-                init_items.append(item)
-
-            cp_items: List[InventoryItem] = []
-            for item_id in cp_ids:
-                item = items_map.get(item_id)
-                if item is None:
-                    raise NotFoundException(
-                        f"Counterparty item '{item_id}' is no longer available.",
-                        code="ITEM_NOT_FOUND",
+                if init_profile.gold < trade.initiator_gold:
+                    raise ValidationException(
+                        "Initiator no longer has sufficient gold to complete this trade.",
+                        code="INSUFFICIENT_GOLD",
                     )
-                self._validate_item_eligibility(item, trade.counterparty_id)
-                cp_items.append(item)
+                if cp_profile.gold < trade.counterparty_gold:
+                    raise ValidationException(
+                        "Insufficient gold balance to accept this trade.",
+                        code="INSUFFICIENT_GOLD",
+                    )
 
-            # Lock any affected containers to keep current_weight consistent
-            container_ids = [
-                item.container_id
-                for item in (init_items + cp_items)
-                if item.container_id is not None
-            ]
-            containers_map = self.repository.get_containers_for_update(uow, container_ids)
-            now = datetime.now(timezone.utc)
+                items_map = self.repository.get_items_for_update(uow, init_ids + cp_ids)
+                init_items: List[InventoryItem] = []
+                for item_id in init_ids:
+                    item = items_map.get(item_id)
+                    if item is None:
+                        raise NotFoundException(
+                            f"Initiator item '{item_id}' is no longer available.",
+                            code="ITEM_NOT_FOUND",
+                        )
+                    self._validate_item_eligibility(item, trade.initiator_id)
+                    init_items.append(item)
 
-            # Atomic CAS prevents double execution even when the DB ignores FOR UPDATE (e.g. SQLite)
-            if not self.repository.claim_pending_transition(
-                uow, trade.id, TradeStatus.ACCEPTED, now
-            ):
-                raise ConflictException(
-                    "Trade has already been resolved and cannot be accepted.",
-                    code="TRADE_ALREADY_RESOLVED",
+                cp_items: List[InventoryItem] = []
+                for item_id in cp_ids:
+                    item = items_map.get(item_id)
+                    if item is None:
+                        raise NotFoundException(
+                            f"Counterparty item '{item_id}' is no longer available.",
+                            code="ITEM_NOT_FOUND",
+                        )
+                    self._validate_item_eligibility(item, trade.counterparty_id)
+                    cp_items.append(item)
+
+                # Validate both participants' inventory capacity in deterministic user_id ASC order
+                participant_checks = sorted(
+                    [
+                        (trade.initiator_id, set(init_ids), cp_items, "Initiator"),
+                        (trade.counterparty_id, set(cp_ids), init_items, "Counterparty"),
+                    ],
+                    key=lambda entry: entry[0],
+                )
+                for p_id, outgoing_ids, incoming, label in participant_checks:
+                    self._validate_receiver_capacity(
+                        uow=uow,
+                        receiver_id=p_id,
+                        outgoing_ids=outgoing_ids,
+                        incoming_items=incoming,
+                        label=label,
+                    )
+
+                # Lock affected containers to keep current_weight consistent
+                container_ids = [
+                    item.container_id
+                    for item in (init_items + cp_items)
+                    if item.container_id is not None
+                ]
+                containers_map = self.repository.get_containers_for_update(
+                    uow, container_ids
                 )
 
-            # Transfer gold atomically
-            init_profile.gold = init_profile.gold - trade.initiator_gold + trade.counterparty_gold
-            cp_profile.gold = cp_profile.gold - trade.counterparty_gold + trade.initiator_gold
-
-            # Transfer items and record trade_history entries
-            for item in init_items:
-                if item.container_id is not None and item.container_id in containers_map:
-                    c = containers_map[item.container_id]
-                    c.current_weight = max(
-                        0.0, c.current_weight - (item.weight * item.quantity)
+                # Atomic CAS prevents double execution across both SQLite and PostgreSQL
+                if not self.repository.claim_pending_transition(
+                    uow, trade.id, TradeStatus.ACCEPTED, current_time
+                ):
+                    raise ConflictException(
+                        "Trade has already been resolved and cannot be accepted.",
+                        code="TRADE_ALREADY_RESOLVED",
                     )
-                item.user_id = trade.counterparty_id
-                item.container_id = None
-                item.is_favorite = False
-                item.acquired_at = now
-                self.repository.record_trade_history(
-                    uow=uow,
-                    sender_id=trade.initiator_id,
-                    receiver_id=trade.counterparty_id,
-                    inventory_item_id=item.id,
+
+                # Transfer gold atomically
+                init_profile.gold = (
+                    init_profile.gold - trade.initiator_gold + trade.counterparty_gold
+                )
+                cp_profile.gold = (
+                    cp_profile.gold - trade.counterparty_gold + trade.initiator_gold
                 )
 
-            for item in cp_items:
-                if item.container_id is not None and item.container_id in containers_map:
-                    c = containers_map[item.container_id]
-                    c.current_weight = max(
-                        0.0, c.current_weight - (item.weight * item.quantity)
+                # Transfer items and record trade_history entries
+                for item in init_items:
+                    if item.container_id is not None and item.container_id in containers_map:
+                        c = containers_map[item.container_id]
+                        c.current_weight = max(
+                            0.0, c.current_weight - (item.weight * item.quantity)
+                        )
+                    item.user_id = trade.counterparty_id
+                    item.container_id = None
+                    item.is_favorite = False
+                    item.acquired_at = current_time
+                    self.repository.record_trade_history(
+                        uow=uow,
+                        sender_id=trade.initiator_id,
+                        receiver_id=trade.counterparty_id,
+                        inventory_item_id=item.id,
                     )
-                item.user_id = trade.initiator_id
-                item.container_id = None
-                item.is_favorite = False
-                item.acquired_at = now
-                self.repository.record_trade_history(
-                    uow=uow,
-                    sender_id=trade.counterparty_id,
-                    receiver_id=trade.initiator_id,
-                    inventory_item_id=item.id,
-                )
 
-            uow.flush()
+                for item in cp_items:
+                    if item.container_id is not None and item.container_id in containers_map:
+                        c = containers_map[item.container_id]
+                        c.current_weight = max(
+                            0.0, c.current_weight - (item.weight * item.quantity)
+                        )
+                    item.user_id = trade.initiator_id
+                    item.container_id = None
+                    item.is_favorite = False
+                    item.acquired_at = current_time
+                    self.repository.record_trade_history(
+                        uow=uow,
+                        sender_id=trade.counterparty_id,
+                        receiver_id=trade.initiator_id,
+                        inventory_item_id=item.id,
+                    )
 
-            uow.collect_event(
-                DomainEvent(
-                    event_type=EventType.TRADE_ACCEPTED,
-                    user_id=actor_id,
-                    source="TradeService",
-                    data={
-                        "trade_id": str(trade.id),
-                        "initiator_id": str(trade.initiator_id),
-                        "counterparty_id": str(trade.counterparty_id),
-                        "items_transferred": len(init_items) + len(cp_items),
-                    },
+                uow.flush()
+
+                uow.collect_event(
+                    DomainEvent(
+                        event_type=EventType.TRADE_ACCEPTED,
+                        user_id=actor_id,
+                        source="TradeService",
+                        data={
+                            "trade_id": str(trade.id),
+                            "initiator_id": str(trade.initiator_id),
+                            "counterparty_id": str(trade.counterparty_id),
+                            "items_transferred": len(init_items) + len(cp_items),
+                        },
+                    )
                 )
+                uow.refresh(trade)
+                return trade
+
+        if expired_during_check:
+            raise ConflictException(
+                "Trade has expired and can no longer be accepted.",
+                code="TRADE_EXPIRED",
             )
-            uow.refresh(trade)
-            return trade
+        raise ConflictException("Trade has already been resolved.", code="TRADE_ALREADY_RESOLVED")
 
     def reject_trade(
-        self, uow: AbstractUnitOfWork, trade_id: uuid.UUID, actor_id: uuid.UUID
+        self,
+        uow: AbstractUnitOfWork,
+        trade_id: uuid.UUID,
+        actor_id: uuid.UUID,
+        now: Optional[datetime] = None,
     ) -> Trade:
         """Reject a PENDING trade offer (counterparty only)."""
+        current_time = now or datetime.now(timezone.utc)
+        expired_during_check = False
+
         with uow:
             trade = self.repository.get_by_id(uow, trade_id, for_update=True)
             if trade is None:
@@ -360,29 +515,46 @@ class TradeService:
                     f"Trade is already {trade.status.value} and cannot be rejected.",
                     code="TRADE_ALREADY_RESOLVED",
                 )
-            now = datetime.now(timezone.utc)
-            if not self.repository.claim_pending_transition(
-                uow, trade.id, TradeStatus.REJECTED, now
-            ):
-                raise ConflictException(
-                    "Trade has already been resolved and cannot be rejected.",
-                    code="TRADE_ALREADY_RESOLVED",
+            if self._is_expired(trade, current_time):
+                self._transition_expired_and_commit(uow, trade, current_time)
+                expired_during_check = True
+            else:
+                if not self.repository.claim_pending_transition(
+                    uow, trade.id, TradeStatus.REJECTED, current_time
+                ):
+                    raise ConflictException(
+                        "Trade has already been resolved and cannot be rejected.",
+                        code="TRADE_ALREADY_RESOLVED",
+                    )
+                uow.collect_event(
+                    DomainEvent(
+                        event_type=EventType.TRADE_REJECTED,
+                        user_id=actor_id,
+                        source="TradeService",
+                        data={"trade_id": str(trade.id)},
+                    )
                 )
-            uow.collect_event(
-                DomainEvent(
-                    event_type=EventType.TRADE_REJECTED,
-                    user_id=actor_id,
-                    source="TradeService",
-                    data={"trade_id": str(trade.id)},
-                )
+                uow.refresh(trade)
+                return trade
+
+        if expired_during_check:
+            raise ConflictException(
+                "Trade has expired and can no longer be rejected.",
+                code="TRADE_EXPIRED",
             )
-            uow.refresh(trade)
-            return trade
+        raise ConflictException("Trade has already been resolved.", code="TRADE_ALREADY_RESOLVED")
 
     def cancel_trade(
-        self, uow: AbstractUnitOfWork, trade_id: uuid.UUID, actor_id: uuid.UUID
+        self,
+        uow: AbstractUnitOfWork,
+        trade_id: uuid.UUID,
+        actor_id: uuid.UUID,
+        now: Optional[datetime] = None,
     ) -> Trade:
         """Cancel a PENDING trade offer (either participant)."""
+        current_time = now or datetime.now(timezone.utc)
+        expired_during_check = False
+
         with uow:
             trade = self.repository.get_by_id(uow, trade_id, for_update=True)
             if trade is None:
@@ -397,24 +569,57 @@ class TradeService:
                     f"Trade is already {trade.status.value} and cannot be cancelled.",
                     code="TRADE_ALREADY_RESOLVED",
                 )
-            now = datetime.now(timezone.utc)
-            if not self.repository.claim_pending_transition(
-                uow, trade.id, TradeStatus.CANCELLED, now
-            ):
-                raise ConflictException(
-                    "Trade has already been resolved and cannot be cancelled.",
-                    code="TRADE_ALREADY_RESOLVED",
+            if self._is_expired(trade, current_time):
+                self._transition_expired_and_commit(uow, trade, current_time)
+                expired_during_check = True
+            else:
+                if not self.repository.claim_pending_transition(
+                    uow, trade.id, TradeStatus.CANCELLED, current_time
+                ):
+                    raise ConflictException(
+                        "Trade has already been resolved and cannot be cancelled.",
+                        code="TRADE_ALREADY_RESOLVED",
+                    )
+                uow.collect_event(
+                    DomainEvent(
+                        event_type=EventType.TRADE_CANCELLED,
+                        user_id=actor_id,
+                        source="TradeService",
+                        data={"trade_id": str(trade.id)},
+                    )
                 )
-            uow.collect_event(
-                DomainEvent(
-                    event_type=EventType.TRADE_CANCELLED,
-                    user_id=actor_id,
-                    source="TradeService",
-                    data={"trade_id": str(trade.id)},
-                )
+                uow.refresh(trade)
+                return trade
+
+        if expired_during_check:
+            raise ConflictException(
+                "Trade has expired and can no longer be cancelled.",
+                code="TRADE_EXPIRED",
             )
-            uow.refresh(trade)
-            return trade
+        raise ConflictException("Trade has already been resolved.", code="TRADE_ALREADY_RESOLVED")
+
+    def expire_due_trades(
+        self,
+        uow: AbstractUnitOfWork,
+        now: Optional[datetime] = None,
+        limit: int = 100,
+    ) -> int:
+        """Idempotently expire all PENDING trades whose ``expires_at`` has passed."""
+        current_time = now or datetime.now(timezone.utc)
+        with uow:
+            expired_trades = self.repository.expire_due_trades(
+                uow, now=current_time, limit=limit
+            )
+            for trade in expired_trades:
+                uow.collect_event(
+                    DomainEvent(
+                        event_type=EventType.TRADE_EXPIRED,
+                        user_id=trade.initiator_id,
+                        source="TradeService",
+                        data={"trade_id": str(trade.id)},
+                    )
+                )
+            return len(expired_trades)
 
     def get_trade(
         self, uow: AbstractUnitOfWork, trade_id: uuid.UUID, actor_id: uuid.UUID

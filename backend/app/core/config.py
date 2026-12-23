@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     OUTBOX_ENABLED: bool = False
     OUTBOX_MAX_ATTEMPTS: int = 5
 
+    # Player-to-player trading (Sprint 7 Module 2)
+    TRADE_EXPIRATION_HOURS: int = 24
+
     # CORS Configuration
     ALLOWED_ORIGINS: str = ""
 

@@ -7,6 +7,7 @@ from sqlalchemy import func, or_, select, update
 
 from app.core.unit_of_work import AbstractUnitOfWork
 from app.models.inventory import InventoryContainer, TradeHistory
+from app.models.item import ContainerType
 from app.models.trade import Trade, TradeStatus
 from app.models.user import InventoryItem, Profile, User
 
@@ -96,6 +97,63 @@ class TradeRepository:
             stmt = stmt.with_for_update()
         rows = uow.db.execute(stmt).scalars().all()
         return {row.id: row for row in rows}
+
+    def list_user_inventory_for_update(
+        self, uow: AbstractUnitOfWork, user_id: uuid.UUID
+    ) -> List[InventoryItem]:
+        """Lock and return all active inventory rows owned by ``user_id`` ordered by id ASC."""
+        stmt = (
+            select(InventoryItem)
+            .where(
+                InventoryItem.user_id == user_id,
+                InventoryItem.deleted_at.is_(None),
+            )
+            .order_by(InventoryItem.id.asc())
+        )
+        if self._is_postgresql(uow):
+            stmt = stmt.with_for_update()
+        return list(uow.db.execute(stmt).scalars().all())
+
+    def get_primary_container_for_update(
+        self, uow: AbstractUnitOfWork, user_id: uuid.UUID
+    ) -> Optional[InventoryContainer]:
+        stmt = (
+            select(InventoryContainer)
+            .where(
+                InventoryContainer.owner_id == user_id,
+                InventoryContainer.container_type == ContainerType.PLAYER_INVENTORY,
+                InventoryContainer.deleted_at.is_(None),
+            )
+            .order_by(InventoryContainer.created_at.asc(), InventoryContainer.id.asc())
+            .limit(1)
+        )
+        if self._is_postgresql(uow):
+            stmt = stmt.with_for_update()
+        return uow.db.execute(stmt).scalars().first()
+
+    def expire_due_trades(
+        self, uow: AbstractUnitOfWork, now, limit: int = 100
+    ) -> List[Trade]:
+        """Claim and transition due PENDING trades to EXPIRED (SKIP LOCKED on PG)."""
+        stmt = (
+            select(Trade)
+            .where(
+                Trade.status == TradeStatus.PENDING,
+                Trade.expires_at.is_not(None),
+                Trade.expires_at <= now,
+            )
+            .order_by(Trade.expires_at.asc(), Trade.id.asc())
+            .limit(max(1, limit))
+        )
+        if self._is_postgresql(uow):
+            stmt = stmt.with_for_update(skip_locked=True)
+
+        candidates = list(uow.db.execute(stmt).scalars().all())
+        expired: List[Trade] = []
+        for trade in candidates:
+            if self.claim_pending_transition(uow, trade.id, TradeStatus.EXPIRED, now):
+                expired.append(trade)
+        return expired
 
     def claim_pending_transition(
         self,

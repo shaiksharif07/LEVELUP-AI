@@ -111,12 +111,38 @@ class RewardHandlerContext:
 # =====================================================================
 # HELPER FUNCTIONS (Preserving previous APIs)
 # =====================================================================
-def award_gold(db: Session, user_id: uuid.UUID, amount: int) -> None:
+def award_gold(
+    db: Session,
+    user_id: uuid.UUID,
+    amount: int,
+    *,
+    reason: str = "reward_engine",
+    reference_type: Optional[str] = None,
+    reference_id: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
+) -> None:
+    """Credit gold through the centralized EconomyService inside the caller's session/transaction."""
+    if amount <= 0:
+        return
     profile = db.get(Profile, user_id)
-    if profile:
-        profile.gold += amount
-        db.add(profile)
-        db.flush()
+    if profile is None:
+        return
+
+    from app.core.unit_of_work import SQLAlchemyUnitOfWork
+    from app.services.economy_service import EconomyService
+
+    EconomyService().credit_gold(
+        uow=SQLAlchemyUnitOfWork(db),
+        user_id=user_id,
+        amount=amount,
+        reason=reason,
+        reference_type=reference_type,
+        reference_id=reference_id,
+        idempotency_key=idempotency_key,
+        manage_uow=False,
+    )
+    # Expire only gold so in-session callers reading profile.gold immediately see the updated balance
+    db.expire(profile, ["gold"])
 
 
 def award_item(
@@ -204,7 +230,22 @@ class XPHandler(RewardHandler):
 
 class GoldHandler(RewardHandler):
     def handle(self, ctx: RewardHandlerContext, command: RewardCommand) -> None:
-        award_gold(db=ctx.db, user_id=ctx.user_id, amount=command.value)
+        ref_type = "quest" if ctx.quest_id else "reward_batch"
+        ref_id = str(ctx.quest_id or ctx.reward_batch_id)
+        idempotency_key = (
+            f"quest_reward:{ctx.quest_id}:{ctx.result.summary.gold_granted}"
+            if ctx.quest_id
+            else f"reward_batch:{ctx.reward_batch_id}:{ctx.result.summary.gold_granted}"
+        )
+        award_gold(
+            db=ctx.db,
+            user_id=ctx.user_id,
+            amount=command.value,
+            reason=ctx.source.value,
+            reference_type=ref_type,
+            reference_id=ref_id,
+            idempotency_key=idempotency_key,
+        )
 
         ctx.result.summary.gold_granted += command.value
 

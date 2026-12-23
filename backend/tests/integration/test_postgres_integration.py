@@ -670,3 +670,31 @@ def test_pg_economy_concurrent_debits_transfers_and_idempotency(pg_session_facto
             for e in entries
         )
         assert 100 + net == alice_prof.gold
+
+
+def test_pg_gold_ledger_retained_on_user_delete(pg_session_factory):
+    """Prove PG15 ON DELETE SET NULL preserves immutable gold_ledger rows when a user is deleted."""
+    with pg_session_factory() as db:
+        user = _create_user_and_profile(db)
+        user_id = user.id
+
+    with pg_session_factory() as db:
+        entry = EconomyService().credit_gold(
+            SQLAlchemyUnitOfWork(db), user_id, 75, "pg_retention_test"
+        )
+        entry_id = entry.id
+
+    with pg_session_factory() as db:
+        user = db.get(User, user_id)
+        assert user is not None
+        db.delete(user)
+        db.commit()
+
+    with pg_session_factory() as db:
+        retained = db.get(GoldLedgerEntry, entry_id)
+        assert retained is not None
+        assert retained.user_id is None
+        assert retained.amount == 75
+        assert retained.reason == "pg_retention_test"
+        db.delete(retained)
+        db.commit()

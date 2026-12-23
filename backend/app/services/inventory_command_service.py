@@ -318,7 +318,7 @@ class InventoryCommandService:
         item_id: uuid.UUID,
         cost_paid: int,
     ) -> Tuple[InventoryItem, int]:
-        """Repair item durability using paid gold after validating current durability state."""
+        """Repair item durability, debit server-calculated gold via EconomyService, and log history."""
         with uow:
             item = self._get_owned_item(uow, user_id, item_id)
 
@@ -329,6 +329,7 @@ class InventoryCommandService:
                 )
 
             previous_durability = item.current_durability
+            required_cost = self.durability_engine.calculate_repair_cost(item)
             res = self.durability_engine.repair_item(item, cost_paid=cost_paid)
             if not res.success or res.data is None:
                 raise ValidationException(
@@ -336,8 +337,21 @@ class InventoryCommandService:
                     code=res.error_code or "INSUFFICIENT_GOLD",
                 )
 
-            self.repository.save(uow, item)
             repaired_amount = max(0, item.max_durability - previous_durability)
+            if required_cost > 0:
+                from app.services.economy_service import EconomyService
+
+                EconomyService().debit_gold(
+                    uow=uow,
+                    user_id=user_id,
+                    amount=required_cost,
+                    reason="item_repair",
+                    reference_type="inventory_item",
+                    reference_id=str(item.id),
+                    manage_uow=False,
+                )
+
+            self.repository.save(uow, item)
             if repaired_amount > 0:
                 from app.repositories.history_repository import HistoryRepository
 
@@ -346,7 +360,7 @@ class InventoryCommandService:
                     user_id=user_id,
                     inventory_item_id=item.id,
                     repaired_durability=repaired_amount,
-                    cost_gold=cost_paid,
+                    cost_gold=required_cost,
                 )
             uow.flush()
             return item, repaired_amount

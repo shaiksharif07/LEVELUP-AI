@@ -38,22 +38,45 @@ def upgrade() -> None:
             ondelete="SET NULL",
         )
     else:
-        with op.batch_alter_table("gold_ledger", recreate="always") as batch_op:
+        naming = {
+            "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s"
+        }
+        fk_name = "fk_gold_ledger_user_id_users"
+        with op.batch_alter_table(
+            "gold_ledger", recreate="always", naming_convention=naming
+        ) as batch_op:
+            batch_op.drop_constraint(fk_name, type_="foreignkey")
             batch_op.alter_column(
                 "user_id",
                 existing_type=sa.UUID(),
                 nullable=True,
             )
+            batch_op.create_foreign_key(
+                fk_name, "users", ["user_id"], ["id"], ondelete="SET NULL"
+            )
 
 
 def downgrade() -> None:
-    dialect = op.get_bind().dialect.name
-    # Note: remove anonymized rows with NULL user_id only if strictly reverting schema
+    conn = op.get_bind()
+    dialect = conn.dialect.name
+    # Never delete anonymized financial records to force a downgrade.
+    null_count = int(
+        conn.execute(
+            sa.text("SELECT COUNT(*) FROM gold_ledger WHERE user_id IS NULL")
+        ).scalar_one()
+    )
+    if null_count > 0:
+        raise RuntimeError(
+            f"Cannot safely downgrade 0007_gold_ledger_retention_fk: {null_count} anonymized "
+            "gold_ledger row(s) have user_id IS NULL. Restoring NOT NULL / ON DELETE CASCADE "
+            "would delete or corrupt immutable financial history. Export or archive those rows "
+            "under an approved retention procedure before attempting downgrade."
+        )
+
     if dialect == "postgresql":
         op.drop_constraint(
             "gold_ledger_user_id_fkey", "gold_ledger", type_="foreignkey"
         )
-        op.execute(sa.text("DELETE FROM gold_ledger WHERE user_id IS NULL"))
         op.alter_column(
             "gold_ledger",
             "user_id",
@@ -69,10 +92,19 @@ def downgrade() -> None:
             ondelete="CASCADE",
         )
     else:
-        op.execute(sa.text("DELETE FROM gold_ledger WHERE user_id IS NULL"))
-        with op.batch_alter_table("gold_ledger", recreate="always") as batch_op:
+        naming = {
+            "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s"
+        }
+        fk_name = "fk_gold_ledger_user_id_users"
+        with op.batch_alter_table(
+            "gold_ledger", recreate="always", naming_convention=naming
+        ) as batch_op:
+            batch_op.drop_constraint(fk_name, type_="foreignkey")
             batch_op.alter_column(
                 "user_id",
                 existing_type=sa.UUID(),
                 nullable=False,
+            )
+            batch_op.create_foreign_key(
+                fk_name, "users", ["user_id"], ["id"], ondelete="CASCADE"
             )

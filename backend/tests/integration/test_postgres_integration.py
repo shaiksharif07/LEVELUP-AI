@@ -698,3 +698,31 @@ def test_pg_gold_ledger_retained_on_user_delete(pg_session_factory):
         assert retained.reason == "pg_retention_test"
         db.delete(retained)
         db.commit()
+
+
+def test_pg_0007_downgrade_aborts_when_anonymized_ledger_exists(pg_engine, pg_migrated):
+    """Prove PG15 refuses to downgrade 0007 while anonymized gold_ledger rows exist."""
+    with sessionmaker(bind=pg_engine)() as db:
+        user = _create_user_and_profile(db)
+        user_id = user.id
+        entry = EconomyService().credit_gold(
+            SQLAlchemyUnitOfWork(db), user_id, 123, "pg_downgrade_guard"
+        )
+        entry_id = entry.id
+
+    with sessionmaker(bind=pg_engine)() as db:
+        u = db.get(User, user_id)
+        assert u is not None
+        db.delete(u)
+        db.commit()
+
+    with pytest.raises(RuntimeError, match="Cannot safely downgrade 0007_gold_ledger_retention_fk"):
+        command.downgrade(pg_migrated, "0006_add_gold_ledger")
+
+    with sessionmaker(bind=pg_engine)() as db:
+        retained = db.get(GoldLedgerEntry, entry_id)
+        assert retained is not None
+        assert retained.user_id is None
+        assert retained.amount == 123
+        db.delete(retained)
+        db.commit()

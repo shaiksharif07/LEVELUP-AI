@@ -368,7 +368,12 @@ def test_inventory_full_lifecycle(client: TestClient, db_session: Session, hunte
     gone_resp = client.get(f"/api/v1/inventory/{item_id}", headers=headers)
     assert gone_resp.status_code == 404
 
-    # 10. Repair durability validation
+    # 10. Repair durability validation (requires real Profile.gold via EconomyService)
+    from app.models.user import Profile
+
+    profile = db_session.get(Profile, user.id)
+    assert profile is not None
+    profile.gold = 200
     damaged = InventoryItem(
         user_id=user.id,
         item_name="Damaged Blade",
@@ -388,7 +393,7 @@ def test_inventory_full_lifecycle(client: TestClient, db_session: Session, hunte
     )
     assert poor_repair.status_code == 422
 
-    # Valid repair
+    # Valid repair debits exactly 100 gold via EconomyService
     ok_repair = client.post(
         f"/api/v1/inventory/items/{damaged.id}/repair",
         json={"cost_paid": 100},
@@ -397,6 +402,8 @@ def test_inventory_full_lifecycle(client: TestClient, db_session: Session, hunte
     assert ok_repair.status_code == 200
     assert ok_repair.json()["data"]["repaired_points"] == 20
     assert ok_repair.json()["data"]["item"]["current_durability"] == 100
+    db_session.expire_all()
+    assert db_session.get(Profile, user.id).gold == 100  # type: ignore[union-attr]
 
     # Already full durability -> 409
     full_repair = client.post(

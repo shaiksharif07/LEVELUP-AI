@@ -317,10 +317,33 @@ class InventoryCommandService:
         user_id: uuid.UUID,
         item_id: uuid.UUID,
         cost_paid: int,
+        idempotency_key: Optional[str] = None,
     ) -> Tuple[InventoryItem, int]:
         """Repair item durability, debit server-calculated gold via EconomyService, and log history."""
         with uow:
             item = self._get_owned_item(uow, user_id, item_id)
+            ledger_key = (
+                f"repair:{user_id}:{idempotency_key}"[:128]
+                if idempotency_key
+                else None
+            )
+
+            if ledger_key is not None:
+                from app.repositories.economy_repository import EconomyRepository
+
+                existing = EconomyRepository().get_by_idempotency_key(
+                    uow, user_id, ledger_key
+                )
+                if existing is not None:
+                    if (
+                        existing.reason != "item_repair"
+                        or existing.reference_id != str(item.id)
+                    ):
+                        raise ConflictException(
+                            "Idempotency key was already used for a different repair operation.",
+                            code="IDEMPOTENCY_KEY_CONFLICT",
+                        )
+                    return item, 0
 
             if item.current_durability >= item.max_durability:
                 raise ConflictException(
@@ -348,6 +371,7 @@ class InventoryCommandService:
                     reason="item_repair",
                     reference_type="inventory_item",
                     reference_id=str(item.id),
+                    idempotency_key=ledger_key,
                     manage_uow=False,
                 )
 

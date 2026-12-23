@@ -60,6 +60,7 @@ class RepairItemRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     cost_paid: int = Field(..., ge=0)
+    idempotency_key: Optional[str] = Field(None, min_length=1, max_length=128)
 
 
 class InventoryItemResponseSchema(BaseModel):

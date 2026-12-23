@@ -408,6 +408,7 @@ def repair_item(
             user_id=current_user.id,
             item_id=item_id,
             cost_paid=body.cost_paid,
+            idempotency_key=body.idempotency_key,
         )
         payload = InventoryRepairResponse(
             item=InventoryItemResponseSchema.model_validate(repaired_item),

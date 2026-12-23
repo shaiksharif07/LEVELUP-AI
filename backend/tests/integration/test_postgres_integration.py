@@ -36,7 +36,7 @@ from app.models.equipment import (
     Rarity,
 )
 from app.models.hunter import AttributeType, HunterAttributeModel
-from app.models.inventory import InventoryContainer
+from app.models.inventory import InventoryContainer, RepairHistory, TradeHistory
 from app.models.item import ContainerType, ContainerVisibility, ItemCategory
 from app.models.outbox import OutboxEvent, OutboxStatus
 from app.models.trade import Trade, TradeStatus
@@ -44,7 +44,9 @@ from app.models.user import HunterRank, InventoryItem, ItemType, Profile, User
 from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
 from app.repositories.loot_repository import SQLAlchemyLootRepository
 from app.repositories.outbox_repository import OutboxRepository
+from app.services.account_deletion_service import AccountDeletionService
 from app.services.economy_service import EconomyService
+from app.services.inventory_command_service import InventoryCommandService
 from app.services.loot_service import LootService
 from app.services.trade_service import TradeService
 
@@ -725,4 +727,63 @@ def test_pg_0007_downgrade_aborts_when_anonymized_ledger_exists(pg_engine, pg_mi
         assert retained.user_id is None
         assert retained.amount == 123
         db.delete(retained)
+        db.commit()
+
+
+def test_pg_account_deletion_preserves_history_and_0008_downgrade_guard(
+    pg_engine, pg_migrated
+):
+    """Verify PG15 ON DELETE SET NULL preserves ledger/repair/trade history and blocks unsafe 0008 downgrade."""
+    with sessionmaker(bind=pg_engine)() as db:
+        alice = _create_user_and_profile(db)
+        bob = _create_user_and_profile(db)
+        item_r = InventoryItem(
+            user_id=alice.id,
+            item_name="PG Repaired Blade",
+            item_type=ItemType.WEAPON,
+            category=ItemCategory.WEAPON,
+            current_durability=80,
+            max_durability=100,
+        )
+        item_t = InventoryItem(
+            user_id=alice.id,
+            item_name="PG Traded Orb",
+            item_type=ItemType.WEAPON,
+            category=ItemCategory.WEAPON,
+            tradeable=True,
+        )
+        db.add_all([item_r, item_t])
+        db.commit()
+        alice_id, bob_id, item_r_id, item_t_id = alice.id, bob.id, item_r.id, item_t.id
+
+    with sessionmaker(bind=pg_engine)() as db:
+        InventoryCommandService().repair_item(
+            SQLAlchemyUnitOfWork(db), alice_id, item_r_id, cost_paid=100
+        )
+        trade = TradeService().create_trade(
+            SQLAlchemyUnitOfWork(db), alice_id, bob_id, [item_t_id], []
+        )
+        TradeService().accept_trade(SQLAlchemyUnitOfWork(db), trade.id, bob_id)
+
+    with sessionmaker(bind=pg_engine)() as db:
+        AccountDeletionService().delete_account(SQLAlchemyUnitOfWork(db), alice_id)
+
+    with pytest.raises(RuntimeError, match="Cannot safely downgrade 0008_historical_retention_fks"):
+        command.downgrade(pg_migrated, "0007_gold_ledger_retention_fk")
+
+    with sessionmaker(bind=pg_engine)() as db:
+        rep = db.execute(select(RepairHistory).where(RepairHistory.user_id.is_(None))).scalar_one()
+        assert rep.cost_gold == 100
+        th = db.execute(
+            select(TradeHistory).where(
+                TradeHistory.sender_id.is_(None),
+                TradeHistory.receiver_id == bob_id,
+            )
+        ).scalar_one()
+        assert th.inventory_item_id == item_t_id
+        # Clean up synthetic anonymized rows so subsequent tests stay isolated
+        db.delete(rep)
+        db.delete(th)
+        for le in db.execute(select(GoldLedgerEntry).where(GoldLedgerEntry.user_id.is_(None))).scalars().all():
+            db.delete(le)
         db.commit()

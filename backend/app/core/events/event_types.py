@@ -52,3 +52,6 @@ class EventType(str, Enum):
     GOLD_CREDITED = "gold_credited"
     GOLD_DEBITED = "gold_debited"
     GOLD_TRANSFERRED = "gold_transferred"
+
+    # Account lifecycle events (Sprint 7 Module 3.3)
+    ACCOUNT_DELETED = "account_deleted"

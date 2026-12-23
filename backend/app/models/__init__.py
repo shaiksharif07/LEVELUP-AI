@@ -8,6 +8,15 @@ from app.models.activity import (
     ActivityEvent,
     NotificationCategory,
 )
+from app.models.combat import (
+    CombatActionLog,
+    CombatActionType,
+    CombatEncounter,
+    CombatRewardClaim,
+    EncounterStatus,
+    EnemyDefinition,
+    EnemyType,
+)
 from app.models.dungeon import (
     DungeonInstance,
     DungeonInstanceStatus,
@@ -213,4 +222,11 @@ __all__ = [
     "NotificationCategory",
     "ActivityCategory",
     "ActivityEvent",
+    "EnemyType",
+    "EncounterStatus",
+    "CombatActionType",
+    "EnemyDefinition",
+    "CombatEncounter",
+    "CombatActionLog",
+    "CombatRewardClaim",
 ]

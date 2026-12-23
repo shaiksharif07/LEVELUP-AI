@@ -149,7 +149,25 @@ def handle_quest_progression_event(db: Session, event: DomainEvent) -> None:
         if not _record_event_receipt(db, hunter_id, evt.value, str(source_id)):
             return
 
-    if evt == EventType.DUNGEON_RAID_COMPLETED:
+    if evt == EventType.ENEMY_DEFEATED:
+        _advance_matching_objectives(
+            db,
+            hunter_id,
+            ObjectiveType.KILL_ENEMY,
+            target_key=str(data["enemy_code"]) if data.get("enemy_code") else None,
+            increment=1,
+        )
+    elif evt == EventType.BOSS_DEFEATED:
+        _advance_matching_objectives(
+            db,
+            hunter_id,
+            ObjectiveType.DEFEAT_BOSS,
+            target_key=str(data["boss_name"] or data.get("enemy_code"))
+            if (data.get("boss_name") or data.get("enemy_code"))
+            else None,
+            increment=1,
+        )
+    elif evt == EventType.DUNGEON_RAID_COMPLETED:
         _advance_matching_objectives(
             db,
             hunter_id,
@@ -224,6 +242,8 @@ def handle_quest_progression_event(db: Session, event: DomainEvent) -> None:
 
 
 def register_quest_subscriber() -> None:
+    event_bus.subscribe(EventType.ENEMY_DEFEATED, handle_quest_progression_event)
+    event_bus.subscribe(EventType.BOSS_DEFEATED, handle_quest_progression_event)
     event_bus.subscribe(EventType.DUNGEON_RAID_COMPLETED, handle_quest_progression_event)
     event_bus.subscribe(EventType.DUNGEON_RAID_REWARDED, handle_quest_progression_event)
     event_bus.subscribe(EventType.LEVEL_UP, handle_quest_progression_event)

@@ -74,3 +74,9 @@ class EventType(str, Enum):
     GUILD_INVITATION_EXPIRED = "guild_invitation_expired"
     GUILD_MEMBERSHIP_CHANGED = "guild_membership_changed"
     GUILD_LEADERSHIP_TRANSFERRED = "guild_leadership_transferred"
+
+    # Combat & Enemy Encounter events (Sprint 8 Module 1)
+    ENEMY_DEFEATED = "enemy_defeated"
+    BOSS_DEFEATED = "boss_defeated"
+    COMBAT_VICTORY = "combat_victory"
+    COMBAT_DEFEAT = "combat_defeat"

@@ -26,6 +26,15 @@ from app.core.exceptions import ConflictException
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
 from app.engines.quest_lifecycle_engine import QuestLifecycleEngine
 from app.models.activity import ActivityEvent
+from app.models.combat import (
+    CombatActionLog,
+    CombatActionType,
+    CombatEncounter,
+    CombatRewardClaim,
+    EncounterStatus,
+    EnemyDefinition,
+    EnemyType,
+)
 from app.models.economy import GoldLedgerEntry, GoldTransactionType
 from app.models.equipment import (
     Equipment,
@@ -78,6 +87,7 @@ from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
 from app.repositories.loot_repository import SQLAlchemyLootRepository
 from app.repositories.outbox_repository import OutboxRepository
 from app.services.account_deletion_service import AccountDeletionService
+from app.services.combat_service import CombatService
 from app.services.economy_service import EconomyService
 from app.services.guild_service import GuildService
 from app.services.inventory_command_service import InventoryCommandService
@@ -142,7 +152,7 @@ def _create_user_and_profile(db) -> User:
 def test_pg_schema_and_all_tables_created(pg_engine, pg_migrated):
     table_names = set(inspect(pg_engine).get_table_names()) - {"alembic_version"}
     assert table_names == set(Base.metadata.tables.keys())
-    assert len(table_names) == 57
+    assert len(table_names) == 61
     assert "outbox_events" in table_names
     assert "trades" in table_names
     assert "gold_ledger" in table_names
@@ -150,6 +160,8 @@ def test_pg_schema_and_all_tables_created(pg_engine, pg_migrated):
     assert "guilds" in table_names
     assert "activity_events" in table_names
     assert "quest_claims" in table_names
+    assert "combat_encounters" in table_names
+    assert "enemy_definitions" in table_names
 
 
 def test_pg_constraints_and_rollback(pg_session_factory):
@@ -1127,4 +1139,80 @@ def test_pg_concurrent_quest_claim_single_payout(pg_session_factory):
         q_row = db.get(Quest, quest_id)
         if q_row is not None:
             db.delete(q_row)
+        db.commit()
+
+
+def test_pg_concurrent_combat_action_and_single_reward_payout(pg_session_factory):
+    """Prove PG15 concurrent winning actions resolve turn once and grant combat reward once."""
+    with pg_session_factory() as db:
+        user = _create_user_and_profile(db)
+        enemy = EnemyDefinition(
+            code=f"pg_goblin_{uuid.uuid4().hex[:6]}",
+            name="PG Weak Goblin",
+            enemy_type=EnemyType.MINION,
+            level=1,
+            max_hp=1,
+            attack_power=1,
+            defense=0,
+            accuracy=0.8,
+            evasion=0.0,
+            xp_reward=20,
+            gold_reward=125,
+            is_boss=False,
+        )
+        db.add(enemy)
+        db.commit()
+        user_id, enemy_id = user.id, enemy.id
+
+    with pg_session_factory() as db:
+        enc = CombatService().start_encounter(
+            SQLAlchemyUnitOfWork(db), user_id, enemy_id, rng_seed=42
+        )
+        enc_id = enc.id
+
+    barrier = threading.Barrier(4)
+
+    def _attack(_i: int) -> str:
+        barrier.wait()
+        with pg_session_factory() as s:
+            try:
+                res = CombatService().submit_action(
+                    SQLAlchemyUnitOfWork(s),
+                    user_id,
+                    enc_id,
+                    CombatActionType.BASIC_ATTACK,
+                )
+                return res.encounter.status.value
+            except ConflictException:
+                return "conflict"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        outcomes = list(pool.map(_attack, range(4)))
+
+    # Exactly 1 concurrent request executes turn 1; others hit CAS/status conflict
+    assert outcomes.count(EncounterStatus.VICTORY.value) + outcomes.count(EncounterStatus.ACTIVE.value) == 1
+    assert outcomes.count("conflict") == 3
+
+    with pg_session_factory() as db:
+        claims = db.execute(
+            select(CombatRewardClaim).where(CombatRewardClaim.encounter_id == enc_id)
+        ).scalars().all()
+        if EncounterStatus.VICTORY.value in outcomes:
+            assert len(claims) == 1
+            prof = db.execute(select(Profile).where(Profile.user_id == user_id)).scalar_one()
+            assert prof.gold == 225  # 100 start + 125 reward once
+        else:
+            assert len(claims) == 0
+
+        # Clean up so module teardown downgrade passes 0012 data guards
+        for c in claims:
+            db.delete(c)
+        for lg in db.execute(select(CombatActionLog).where(CombatActionLog.encounter_id == enc_id)).scalars().all():
+            db.delete(lg)
+        enc_row = db.get(CombatEncounter, enc_id)
+        if enc_row is not None:
+            db.delete(enc_row)
+        en_row = db.get(EnemyDefinition, enemy_id)
+        if en_row is not None:
+            db.delete(en_row)
         db.commit()

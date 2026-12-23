@@ -73,7 +73,7 @@ def test_def04_alembic_upgrade_downgrade_cycle(tmp_path: Path):
     tables_after_up = set(inspect(eng).get_table_names()) - {"alembic_version"}
     expected_tables = set(Base.metadata.tables.keys())
     assert expected_tables == tables_after_up
-    assert len(tables_after_up) == 57
+    assert len(tables_after_up) == 61
     assert "loot_claims" in tables_after_up
     assert "outbox_events" in tables_after_up
     assert "trades" in tables_after_up
@@ -82,6 +82,8 @@ def test_def04_alembic_upgrade_downgrade_cycle(tmp_path: Path):
     assert "guilds" in tables_after_up
     assert "activity_events" in tables_after_up
     assert "quest_claims" in tables_after_up
+    assert "combat_encounters" in tables_after_up
+    assert "enemy_definitions" in tables_after_up
 
     # Downgrade base
     command.downgrade(cfg, "base")

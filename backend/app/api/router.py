@@ -3,6 +3,7 @@ from fastapi import APIRouter
 from app.api.endpoints import (
     activity,
     auth,
+    combat,
     consumables,
     containers,
     dungeons,
@@ -28,6 +29,7 @@ api_router.include_router(auth.router, prefix="/auth", tags=["Authentication"])
 api_router.include_router(users.router, prefix="/users", tags=["Users"])
 api_router.include_router(quests.router, prefix="/quests", tags=["Quests"])
 api_router.include_router(dungeons.router, prefix="/dungeons", tags=["Dungeons & Gates"])
+api_router.include_router(combat.router, prefix="/combat", tags=["Combat & Encounters"])
 api_router.include_router(hunter.router, prefix="/hunter", tags=["Hunter System"])
 api_router.include_router(items.router, prefix="/items", tags=["Items"])
 # Register container and consumable sub-routers BEFORE /inventory/{item_id} to avoid path shadowing

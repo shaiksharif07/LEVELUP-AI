@@ -199,9 +199,27 @@ Extends the existing quest bounded context with multi-objective tracking, prereq
 
 ---
 
+### 3.13 Combat & Enemy Encounter Engine (Sprint 8 Module 1)
+
+Server-authoritative turn-based combat reusing `CombatEngine`, `StatCalculationEngine`, `SkillEngine`, `RewardEngine`, and `EconomyService` (zero direct `Profile.gold` mutations; client payloads never supply damage, HP, rewards, or combat outcome).
+
+**Endpoints under `/api/v1/combat`:**
+- `GET /api/v1/combat/enemies?is_boss=&enemy_type=&page=1&page_size=20` — List active enemy definitions
+- `POST /api/v1/combat/enemies` — **ADMIN-only** enemy definition creation
+- `GET /api/v1/combat/enemies/{enemy_id}` — Enemy details
+- `POST /api/v1/combat/encounters` — Start encounter (optional `dungeon_raid_id`, `duration_minutes`)
+- `GET /api/v1/combat/encounters?status=&page=1&page_size=20` — Paginated encounter history
+- `GET /api/v1/combat/encounters/{encounter_id}` — Encounter state and immutable turn-by-turn `action_logs`
+- `POST /api/v1/combat/encounters/{encounter_id}/actions` — Execute `BASIC_ATTACK`, `MAGIC_ATTACK`, `SKILL`, `DEFEND`, or `FLEE` with optional `skill_id` & `idempotency_key`
+- `POST /api/v1/combat/encounters/{encounter_id}/cancel` — Cancel active encounter
+
+**Authoritative combat events:** `enemy_defeated` (advances `kill_enemy` quest objectives), `boss_defeated` (advances `defeat_boss` quest objectives), `combat_victory`, `combat_defeat`.
+
+---
+
 ## 4. Database Migrations & Deployment Notes
 
-- **Alembic Migrations:** Run `alembic upgrade head` from `backend/` (revisions `0001_initial_schema` → `0011_advanced_quest_engine`; `57` tables including `hunter_quest_objectives`, `quest_event_receipts`, and `quest_claims`). `0009`, `0010`, and `0011` guard downgrade against populated data.
+- **Alembic Migrations:** Run `alembic upgrade head` from `backend/` (revisions `0001_initial_schema` → `0012_combat_and_encounters`; `61` tables including `enemy_definitions`, `combat_encounters`, `combat_action_logs`, and `combat_reward_claims`). `0009`–`0012` guard downgrade against populated data.
 - **Redis Pooling:** Shared thread-safe `ConnectionPool` configured via `REDIS_URL`, `REDIS_MAX_CONNECTIONS` (default `20`), `REDIS_SOCKET_CONNECT_TIMEOUT` (default `0.5s`), and `REDIS_SOCKET_TIMEOUT` (default `0.5s`), gracefully disconnected on shutdown.
 - **Transactional Outbox (`ADR-015`):** Controlled by `OUTBOX_ENABLED` (default `false` for synchronous compatibility) and `OUTBOX_MAX_ATTEMPTS` (default `5`). When enabled, events persist atomically with business state and are relayed via `FOR UPDATE SKIP LOCKED` with lease recovery and worker fencing inside `python -m app.scheduler.worker`.
 - **Scheduler:** Disabled by default (`ENABLE_SCHEDULER=false`) to prevent duplicate jobs across multi-worker API deployments. Enable on the dedicated scheduler worker process.

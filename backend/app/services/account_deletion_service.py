@@ -57,13 +57,8 @@ class AccountDeletionService:
             bind = uow.db.get_bind()
             is_pg = bind is not None and bind.dialect.name == "postgresql"
 
-            user_stmt = select(User).where(User.id == user_id)
-            if is_pg:
-                user_stmt = user_stmt.with_for_update()
-            user = uow.db.execute(user_stmt).scalars().first()
-            if user is None:
-                raise NotFoundException("User account not found.", code="USER_NOT_FOUND")
-
+            # Lock PENDING trades FIRST to match TradeService.accept_trade() lock order
+            # and prevent AB-BA deadlocks with gold_ledger FK FOR KEY SHARE on users.
             trade_stmt = (
                 select(Trade)
                 .where(
@@ -78,6 +73,13 @@ class AccountDeletionService:
             if is_pg:
                 trade_stmt = trade_stmt.with_for_update()
             pending_trades = list(uow.db.execute(trade_stmt).scalars().all())
+
+            user_stmt = select(User).where(User.id == user_id)
+            if is_pg:
+                user_stmt = user_stmt.with_for_update()
+            user = uow.db.execute(user_stmt).scalars().first()
+            if user is None:
+                raise NotFoundException("User account not found.", code="USER_NOT_FOUND")
 
             if pending_trades and not cancel_active_trades:
                 raise ConflictException(

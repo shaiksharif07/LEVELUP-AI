@@ -38,11 +38,13 @@ from app.models.hunter import AttributeType, HunterAttributeModel
 from app.models.inventory import InventoryContainer
 from app.models.item import ContainerType, ContainerVisibility, ItemCategory
 from app.models.outbox import OutboxEvent, OutboxStatus
+from app.models.trade import Trade, TradeStatus
 from app.models.user import HunterRank, InventoryItem, ItemType, Profile, User
 from app.repositories.equipment_repository import SQLAlchemyEquipmentRepository
 from app.repositories.loot_repository import SQLAlchemyLootRepository
 from app.repositories.outbox_repository import OutboxRepository
 from app.services.loot_service import LootService
+from app.services.trade_service import TradeService
 
 TEST_DATABASE_URL = normalize_database_url(os.getenv("TEST_DATABASE_URL", ""))
 pytestmark = [
@@ -100,8 +102,9 @@ def _create_user_and_profile(db) -> User:
 def test_pg_schema_and_all_tables_created(pg_engine, pg_migrated):
     table_names = set(inspect(pg_engine).get_table_names()) - {"alembic_version"}
     assert table_names == set(Base.metadata.tables.keys())
-    assert len(table_names) == 45
+    assert len(table_names) == 46
     assert "outbox_events" in table_names
+    assert "trades" in table_names
 
 
 def test_pg_constraints_and_rollback(pg_session_factory):
@@ -433,3 +436,66 @@ def test_pg_outbox_expired_lease_reap_concurrent_skip_locked(pg_session_factory)
             if row is not None:
                 db.delete(row)
         db.commit()
+
+
+def test_pg_concurrent_trade_accept_executes_once(pg_session_factory):
+    """Prove PostgreSQL SELECT ... FOR UPDATE prevents double-execution of concurrent trade accepts."""
+    with pg_session_factory() as db:
+        alice = _create_user_and_profile(db)
+        bob = _create_user_and_profile(db)
+        sword = InventoryItem(
+            user_id=alice.id,
+            item_name="PG Trade Sword",
+            item_type=ItemType.WEAPON,
+            category=ItemCategory.WEAPON,
+            quantity=1,
+            tradeable=True,
+        )
+        db.add(sword)
+        db.commit()
+        alice_id, bob_id, sword_id = alice.id, bob.id, sword.id
+
+    with pg_session_factory() as db:
+        trade = TradeService().create_trade(
+            uow=SQLAlchemyUnitOfWork(db),
+            initiator_id=alice_id,
+            counterparty_id=bob_id,
+            initiator_item_ids=[sword_id],
+            counterparty_item_ids=[],
+            initiator_gold=25,
+            counterparty_gold=60,
+        )
+        trade_id = trade.id
+
+    workers = 6
+    barrier = threading.Barrier(workers)
+
+    def attempt_accept(_idx: int) -> str:
+        barrier.wait()
+        with pg_session_factory() as session:
+            try:
+                TradeService().accept_trade(
+                    uow=SQLAlchemyUnitOfWork(session),
+                    trade_id=trade_id,
+                    actor_id=bob_id,
+                )
+                return "accepted"
+            except ConflictException:
+                return "conflict"
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        outcomes = list(pool.map(attempt_accept, range(workers)))
+
+    assert outcomes.count("accepted") == 1
+    assert outcomes.count("conflict") == workers - 1
+
+    with pg_session_factory() as db:
+        reloaded_trade = db.get(Trade, trade_id)
+        assert reloaded_trade is not None and reloaded_trade.status == TradeStatus.ACCEPTED
+        reloaded_sword = db.get(InventoryItem, sword_id)
+        assert reloaded_sword is not None and reloaded_sword.user_id == bob_id
+        alice_profile = db.execute(select(Profile).where(Profile.user_id == alice_id)).scalar_one()
+        bob_profile = db.execute(select(Profile).where(Profile.user_id == bob_id)).scalar_one()
+        # Both started at 100 gold: alice -25 +60 = 135; bob -60 +25 = 65
+        assert alice_profile.gold == 135
+        assert bob_profile.gold == 65

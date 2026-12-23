@@ -66,6 +66,7 @@ from app.models.title import (
     HunterTitleAssociation,
     TitleModel,
 )
+from app.models.trade import Trade, TradeStatus
 from app.models.user import (
     Achievement,
     AchievementConditionType,
@@ -167,4 +168,6 @@ __all__ = [
     "HunterAchievementProgress",
     "OutboxEvent",
     "OutboxStatus",
+    "Trade",
+    "TradeStatus",
 ]

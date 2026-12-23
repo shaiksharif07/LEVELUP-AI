@@ -40,3 +40,9 @@ class EventType(str, Enum):
     DUNGEON_RAID_FAILED = "dungeon_raid_failed"
     DUNGEON_RAID_REWARDED = "dungeon_raid_rewarded"
     REWARDS_GRANTED = "rewards_granted"
+
+    # Player-to-player trading events
+    TRADE_CREATED = "trade_created"
+    TRADE_ACCEPTED = "trade_accepted"
+    TRADE_REJECTED = "trade_rejected"
+    TRADE_CANCELLED = "trade_cancelled"

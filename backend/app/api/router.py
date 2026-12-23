@@ -13,6 +13,7 @@ from app.api.endpoints import (
     observability,
     progression,
     quests,
+    trades,
     users,
 )
 
@@ -30,5 +31,6 @@ api_router.include_router(consumables.router, prefix="/inventory/consumables", t
 api_router.include_router(inventory.router, prefix="/inventory", tags=["Inventory"])
 api_router.include_router(equipment.router, prefix="/equipment", tags=["Equipment"])
 api_router.include_router(loot.router, prefix="/loot", tags=["Loot"])
+api_router.include_router(trades.router, prefix="/trades", tags=["Trades"])
 api_router.include_router(observability.router, prefix="/observability", tags=["Observability"])
 api_router.include_router(progression.router, prefix="/progression", tags=["Hunter Progression"])

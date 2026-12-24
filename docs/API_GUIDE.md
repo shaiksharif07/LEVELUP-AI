@@ -226,11 +226,44 @@ Extends `EquipmentEngine` and `CombatService` so equipped gear, valid enhancemen
 4. **Buffs & Derived Stats (`StatCalculationEngine.calculate_stats()`):** Applies `HunterAttributeModel.buff_bonus`, computes `attack_power`, `magic_power`, `defense`, `magic_defense`, `max_hp`, `max_mp`, capped/rounded rates (`critical_chance`, `critical_damage`, `accuracy`, `evasion`, `attack_speed`), and `power_score`.
 5. **Immutable Encounter Snapshot:** `start_encounter()` persists `player_stats_snapshot` (`snapshot_version: 1`, derived stats, `attribute_totals`, `equipment_bonuses`, `buff_bonuses`, `equipped_item_ids`, `broken_item_ids`, `skipped_item_ids`, `loadout_id`) atomically with encounter creation. `submit_action()` reads from `player_stats_snapshot` on every turn (falling back to live computation only for legacy pre-`0013` rows where the snapshot is `NULL`). Equipping/unequipping gear mid-fight does not alter an active encounter; new encounters reflect updated gear.
 
+### 3.15 Combat Status Effects, Buffs & Debuffs Engine (Sprint 8 Module 3)
+
+Extends `CombatService` with the pure, deterministic `StatusEffectEngine` and persistent `combat_status_effects` table (`0014_combat_status_effects`). Clients never supply effect magnitude, duration, stacks, or probability — all effects originate exclusively from authoritative `Skill.scaling` (`status_effects` / `buff_effect`) or `ADMIN`-managed `EnemyDefinition.status_effects` / `status_resistances`.
+
+**Supported effect types (`StatusEffectType`):**
+- **Offensive (DOT):** `POISON`, `BURN`, `BLEED`
+- **Defensive:** `DEFENSE_UP`, `DAMAGE_REDUCTION`, `SHIELD`
+- **Control (CC):** `STUN`, `FREEZE`, `SILENCE`
+- **Positive:** `ATTACK_UP`, `CRIT_CHANCE_UP`, `REGEN`
+- **Negative:** `ATTACK_DOWN`, `DEFENSE_DOWN`, `ACCURACY_DOWN`, `EVASION_DOWN`
+
+**Stacking policies (`StackPolicy`):** `UNIQUE`, `REFRESH`, `STACK` (bounded `max_stacks <= 5`), `REPLACE`, `HIGHEST_VALUE`.
+
+**Hard server bounds:** `duration_turns` `[1, 20]`, `max_stacks` `[1, 5]`, percentage magnitude `[0.0, 0.80]`, flat magnitude `[0.0, 10000]`, damage reduction cap `0.75`.
+
+**Turn lifecycle & tick order (`POST /api/v1/combat/encounters/{encounter_id}/actions`):**
+1. Lock encounter (`FOR UPDATE`), verify ownership, replay `idempotency_key` if previously processed.
+2. Validate `ACTIVE` state, expiration, and optimistic turn CAS (`turn_number + 1`).
+3. Player start-of-turn DOT/HOT tick (`last_tick_turn != current_turn` prevents double-ticking); resolve `DEFEAT` if HP `<= 0`.
+4. Enforce control restrictions (`SILENCE` rejects `SKILL` before spending MP/cooldown; `STUN`/`FREEZE` skips player action with `STATUS_SKIPPED`).
+5. Compute effective stats deterministically without mutating `player_stats_snapshot`: `base -> flat -> percentage -> clamp`.
+6. Resolve action, `DAMAGE_REDUCTION`, FIFO `SHIELD` absorption, and authoritative `Skill.scaling` status effect applications.
+7. Decrement & expire player effects where `applied_turn < current_turn` (prevents same-turn premature decay and double-decrement).
+8. Check enemy HP → `VICTORY` if `<= 0`.
+9. Enemy start-of-turn DOT/HOT tick; check `VICTORY` if HP `<= 0`.
+10. Enemy attack (skipped if `STUN`/`FREEZE`), defend/reduction/shield mitigation, and authoritative `EnemyDefinition.status_effects` roll on hit.
+11. Decrement & expire enemy effects where `applied_turn < current_turn`.
+12. Check player HP → `DEFEAT` if `<= 0`, then reconcile `combat_status_effects` atomically.
+
+**Domain events (`EventType`):** `combat_status_applied`, `combat_status_expired`, `combat_status_removed`, `combat_status_resisted`, `combat_status_triggered` (collected via `uow.collect_event()` for transactional outbox safety).
+
+**API DTO addition:** `CombatEncounterSchema.active_effects` exposes active `CombatStatusEffectSchema` rows; `EnemySchema` / `CreateEnemyRequest` (ADMIN only) support optional `status_effects` and `status_resistances`.
+
 ---
 
 ## 4. Database Migrations & Deployment Notes
 
-- **Alembic Migrations:** Run `alembic upgrade head` from `backend/` (revisions `0001_initial_schema` → `0013_combat_player_snapshot`; `61` tables including `enemy_definitions`, `combat_encounters` with nullable JSON `player_stats_snapshot`, `combat_action_logs`, and `combat_reward_claims`). `0009`–`0013` guard downgrade against populated data.
+- **Alembic Migrations:** Run `alembic upgrade head` from `backend/` (revisions `0001_initial_schema` → `0014_combat_status_effects`; `62` tables including `enemy_definitions`, `combat_encounters` with nullable JSON `player_stats_snapshot`, `combat_status_effects`, `combat_action_logs`, and `combat_reward_claims`). `0009`–`0014` guard downgrade against populated data.
 - **Redis Pooling:** Shared thread-safe `ConnectionPool` configured via `REDIS_URL`, `REDIS_MAX_CONNECTIONS` (default `20`), `REDIS_SOCKET_CONNECT_TIMEOUT` (default `0.5s`), and `REDIS_SOCKET_TIMEOUT` (default `0.5s`), gracefully disconnected on shutdown.
 - **Transactional Outbox (`ADR-015`):** Controlled by `OUTBOX_ENABLED` (default `false` for synchronous compatibility) and `OUTBOX_MAX_ATTEMPTS` (default `5`). When enabled, events persist atomically with business state and are relayed via `FOR UPDATE SKIP LOCKED` with lease recovery and worker fencing inside `python -m app.scheduler.worker`.
 - **Scheduler:** Disabled by default (`ENABLE_SCHEDULER=false`) to prevent duplicate jobs across multi-worker API deployments. Enable on the dedicated scheduler worker process.

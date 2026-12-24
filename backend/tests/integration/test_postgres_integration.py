@@ -152,7 +152,7 @@ def _create_user_and_profile(db) -> User:
 def test_pg_schema_and_all_tables_created(pg_engine, pg_migrated):
     table_names = set(inspect(pg_engine).get_table_names()) - {"alembic_version"}
     assert table_names == set(Base.metadata.tables.keys())
-    assert len(table_names) == 61
+    assert len(table_names) == 62
     assert "outbox_events" in table_names
     assert "trades" in table_names
     assert "gold_ledger" in table_names
@@ -1322,4 +1322,94 @@ def test_pg_encounter_snapshot_immutable_across_gear_changes(pg_session_factory)
         l_row = db.get(Loadout, loadout_id)
         if l_row is not None:
             db.delete(l_row)
+        db.commit()
+
+
+def test_pg_status_effects_concurrent_turn_no_double_tick(pg_session_factory):
+    """Prove PG15 concurrent combat turns never double-tick or double-decrement status effects."""
+    from app.models.combat import CombatStatusEffect
+
+    with pg_session_factory() as db:
+        user = _create_user_and_profile(db)
+        enemy = EnemyDefinition(
+            code=f"pg_fx_{uuid.uuid4().hex[:6]}",
+            name="PG Venom Target",
+            enemy_type=EnemyType.MINION,
+            level=5,
+            max_hp=5000,
+            attack_power=10,
+            defense=10,
+            accuracy=0.9,
+            evasion=0.0,
+            xp_reward=10,
+            gold_reward=10,
+            is_boss=False,
+        )
+        db.add(enemy)
+        db.commit()
+        user_id, enemy_id = user.id, enemy.id
+
+    with pg_session_factory() as db:
+        enc = CombatService().start_encounter(
+            SQLAlchemyUnitOfWork(db), user_id, enemy_id, rng_seed=11
+        )
+        db.add(
+            CombatStatusEffect(
+                encounter_id=enc.id,
+                effect_type="POISON",
+                category="OFFENSIVE",
+                source="SKILL",
+                target="ENEMY",
+                magnitude=50.0,
+                is_percentage=False,
+                remaining_turns=2,
+                max_duration=2,
+                stacks=2,
+                max_stacks=3,
+                stack_policy="STACK",
+                applied_turn=0,
+            )
+        )
+        db.commit()
+        enc_id = enc.id
+
+    barrier = threading.Barrier(4)
+
+    def _turn(_i: int) -> str:
+        barrier.wait()
+        with pg_session_factory() as s:
+            try:
+                res = CombatService().submit_action(
+                    SQLAlchemyUnitOfWork(s),
+                    user_id,
+                    enc_id,
+                    CombatActionType.DEFEND,
+                )
+                return f"ok:{res.encounter.turn_number}"
+            except ConflictException:
+                return "conflict"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        outcomes = list(pool.map(_turn, range(4)))
+
+    assert outcomes.count("ok:1") == 1
+    assert outcomes.count("conflict") == 3
+
+    with pg_session_factory() as db:
+        enc_row = db.get(CombatEncounter, enc_id)
+        assert enc_row is not None
+        # 50 * 2 stacks = 100 periodic damage exactly once
+        assert enc_row.enemy_hp == 4900
+        fx_rows = db.execute(
+            select(CombatStatusEffect).where(CombatStatusEffect.encounter_id == enc_id)
+        ).scalars().all()
+        assert len(fx_rows) == 1
+        assert fx_rows[0].remaining_turns == 1
+        assert fx_rows[0].last_tick_turn == 1
+
+        # Clean up so module teardown downgrade passes 0012/0013/0014 data guards
+        db.delete(enc_row)  # CASCADE removes logs & status effects
+        en_row = db.get(EnemyDefinition, enemy_id)
+        if en_row is not None:
+            db.delete(en_row)
         db.commit()

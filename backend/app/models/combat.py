@@ -1,4 +1,4 @@
-"""Combat, Enemy Definition, Encounter, and Reward Claim models (Sprint 8 Module 1)."""
+"""Combat, Enemy Definition, Encounter, Status Effect, and Reward Claim models (Sprint 8 Modules 1–3)."""
 
 import uuid
 from datetime import datetime, timezone
@@ -93,6 +93,8 @@ class EnemyDefinition(Base):
     xp_reward: Mapped[int] = mapped_column(Integer, default=25, nullable=False)
     gold_reward: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
     drop_table: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    status_effects: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    status_resistances: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     is_boss: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False, index=True
     )
@@ -183,6 +185,12 @@ class CombatEncounter(Base):
         cascade="all, delete-orphan",
         order_by="CombatActionLog.turn_number.asc(), CombatActionLog.created_at.asc()",
     )
+    status_effects: Mapped[list["CombatStatusEffect"]] = relationship(
+        "CombatStatusEffect",
+        back_populates="encounter",
+        cascade="all, delete-orphan",
+        order_by="CombatStatusEffect.applied_turn.asc(), CombatStatusEffect.created_at.asc()",
+    )
 
 
 class CombatActionLog(Base):
@@ -264,4 +272,55 @@ class CombatRewardClaim(Base):
     rewards_snapshot: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     claimed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utc_now, nullable=False
+    )
+
+
+class CombatStatusEffect(Base):
+    """Persistent active status effect (buff, debuff, DOT, HOT, CC, shield) on an encounter."""
+
+    __tablename__ = "combat_status_effects"
+    __table_args__ = (
+        CheckConstraint("remaining_turns >= 0", name="ck_cse_turns_nonneg"),
+        CheckConstraint("max_duration >= 1", name="ck_cse_max_dur_pos"),
+        CheckConstraint("stacks >= 1", name="ck_cse_stacks_pos"),
+        CheckConstraint("stacks <= max_stacks", name="ck_cse_stacks_bounded"),
+        CheckConstraint("magnitude >= 0", name="ck_cse_mag_nonneg"),
+        CheckConstraint("shield_remaining >= 0", name="ck_cse_shield_nonneg"),
+        Index("ix_combat_fx_enc_target", "encounter_id", "target"),
+        Index("ix_combat_fx_enc_type_target", "encounter_id", "effect_type", "target"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    encounter_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("combat_encounters.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    effect_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    category: Mapped[str] = mapped_column(String(20), nullable=False)
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    source_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    target: Mapped[str] = mapped_column(String(20), nullable=False)
+    magnitude: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    is_percentage: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    remaining_turns: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_duration: Mapped[int] = mapped_column(Integer, nullable=False)
+    stacks: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    max_stacks: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    stack_policy: Mapped[str] = mapped_column(String(20), default="REFRESH", nullable=False)
+    shield_remaining: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    applied_turn: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_tick_turn: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utc_now, onupdate=_utc_now, nullable=False
+    )
+
+    encounter: Mapped[CombatEncounter] = relationship(
+        "CombatEncounter", back_populates="status_effects"
     )

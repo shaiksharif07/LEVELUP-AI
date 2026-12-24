@@ -1,4 +1,4 @@
-"""Server-authoritative Combat & Enemy Encounter service (Sprint 8 Modules 1–2)."""
+"""Server-authoritative Combat & Enemy Encounter service (Sprint 8 Modules 1–3)."""
 
 import hashlib
 import logging
@@ -6,7 +6,7 @@ import math
 import random
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -26,6 +26,16 @@ from app.engines.equipment_engine import EquipmentEngine
 from app.engines.reward_engine import RewardCommand, RewardEngine, RewardSource
 from app.engines.skill_engine import SkillEngine
 from app.engines.stat_calculation_engine import StatCalculationEngine
+from app.engines.status_effect_engine import (
+    ActiveStatusEffect,
+    StackPolicy,
+    StatusEffectCategory,
+    StatusEffectEngine,
+    StatusEffectSource,
+    StatusEffectSpec,
+    StatusEffectTarget,
+    StatusEffectType,
+)
 from app.models.combat import (
     CombatActionLog,
     CombatActionType,
@@ -49,6 +59,7 @@ from app.repositories.skill_repository import SkillRepository, SQLAlchemySkillRe
 from app.schemas.combat import (
     CombatActionLogSchema,
     CombatEncounterSchema,
+    CombatStatusEffectSchema,
     CombatTurnResponse,
     CreateEnemyRequest,
     EnemySchema,
@@ -69,11 +80,19 @@ def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
 
 
 def _to_encounter_schema(
-    enc: CombatEncounter, *, include_logs: bool = False
+    enc: CombatEncounter,
+    *,
+    include_logs: bool = False,
+    include_effects: bool = False,
 ) -> CombatEncounterSchema:
     logs = (
         [CombatActionLogSchema.model_validate(x) for x in (enc.action_logs or [])]
         if include_logs
+        else []
+    )
+    effects = (
+        [CombatStatusEffectSchema.model_validate(x) for x in (enc.status_effects or [])]
+        if include_effects
         else []
     )
     return CombatEncounterSchema(
@@ -101,7 +120,48 @@ def _to_encounter_schema(
         started_at=enc.started_at,
         ended_at=enc.ended_at,
         action_logs=logs,
+        active_effects=effects,
     )
+
+
+def _active_effects_from_orm(enc: CombatEncounter) -> List[ActiveStatusEffect]:
+    items: List[ActiveStatusEffect] = []
+    for row in enc.status_effects or []:
+        if row.remaining_turns <= 0:
+            continue
+        items.append(
+            ActiveStatusEffect(
+                id=row.id,
+                effect_type=StatusEffectType(row.effect_type),
+                category=StatusEffectCategory(row.category),
+                source=StatusEffectSource(row.source),
+                source_id=row.source_id,
+                target=StatusEffectTarget(row.target),
+                magnitude=float(row.magnitude),
+                is_percentage=bool(row.is_percentage),
+                remaining_turns=int(row.remaining_turns),
+                max_duration=int(row.max_duration),
+                stacks=int(row.stacks),
+                max_stacks=int(row.max_stacks),
+                stack_policy=StackPolicy(row.stack_policy),
+                shield_remaining=int(row.shield_remaining),
+                applied_turn=int(row.applied_turn),
+                last_tick_turn=row.last_tick_turn,
+            )
+        )
+    return items
+
+
+def _enemy_resistances(enemy: EnemyDefinition) -> Tuple[Set[str], Dict[str, float]]:
+    raw = enemy.status_resistances or {}
+    imm = {str(x).upper() for x in raw.get("immunities", [])} if isinstance(raw, dict) else set()
+    res_raw = raw.get("resistances", {}) if isinstance(raw, dict) else {}
+    res = (
+        {str(k).upper(): float(v) for k, v in res_raw.items()}
+        if isinstance(res_raw, dict)
+        else {}
+    )
+    return imm, res
 
 
 class CombatService:
@@ -116,6 +176,7 @@ class CombatService:
         skill_engine: SkillEngine | None = None,
         equipment_repo: EquipmentRepository | None = None,
         equipment_engine: EquipmentEngine | None = None,
+        status_effect_engine: StatusEffectEngine | None = None,
     ) -> None:
         self.combat_repo = combat_repo or CombatRepository()
         self.combat_engine = combat_engine or CombatEngine()
@@ -124,6 +185,7 @@ class CombatService:
         self.skill_engine = skill_engine or SkillEngine()
         self.equipment_repo = equipment_repo or SQLAlchemyEquipmentRepository()
         self.equipment_engine = equipment_engine or EquipmentEngine()
+        self.status_effect_engine = status_effect_engine or StatusEffectEngine()
 
     def _load_active_equipment_with_slots(
         self, uow: AbstractUnitOfWork, user_id: uuid.UUID
@@ -309,6 +371,33 @@ class CombatService:
                     code="ENEMY_CODE_EXISTS",
                 )
             drops = [d.model_dump() for d in body.drop_table] if body.drop_table else None
+            validated_effects: Optional[List[Dict[str, Any]]] = None
+            if body.status_effects is not None:
+                validated_effects = []
+                for entry in body.status_effects:
+                    raw = entry.model_dump()
+                    spec = self.status_effect_engine.parse_spec_dict(
+                        raw,
+                        default_source=StatusEffectSource.ENEMY,
+                        default_target=StatusEffectTarget.PLAYER,
+                    )
+                    if spec is None:
+                        raise ValidationException(
+                            f"Invalid enemy status effect: {entry.effect_type}",
+                            code="INVALID_STATUS_EFFECT",
+                        )
+                    ok, err = self.status_effect_engine.validate_spec(spec)
+                    if not ok:
+                        raise ValidationException(
+                            err or "Invalid status effect configuration.",
+                            code="INVALID_STATUS_EFFECT",
+                        )
+                    validated_effects.append(raw)
+            resistances = (
+                body.status_resistances.model_dump()
+                if body.status_resistances is not None
+                else None
+            )
             enemy = EnemyDefinition(
                 code=body.code.strip().lower(),
                 name=body.name.strip(),
@@ -328,6 +417,8 @@ class CombatService:
                 xp_reward=body.xp_reward,
                 gold_reward=body.gold_reward,
                 drop_table=drops,
+                status_effects=validated_effects,
+                status_resistances=resistances,
                 is_boss=body.is_boss
                 or body.enemy_type in (EnemyType.BOSS, EnemyType.WORLD_BOSS),
                 is_active=True,
@@ -425,8 +516,8 @@ class CombatService:
             )
             uow.db.add(enc)
             uow.flush()
-            uow.db.refresh(enc, ["enemy", "action_logs"])
-            return _to_encounter_schema(enc, include_logs=True)
+            uow.db.refresh(enc, ["enemy", "action_logs", "status_effects"])
+            return _to_encounter_schema(enc, include_logs=True, include_effects=True)
 
     def get_encounter(
         self, uow: AbstractUnitOfWork, hunter_id: uuid.UUID, encounter_id: uuid.UUID
@@ -437,7 +528,7 @@ class CombatService:
                 raise NotFoundException(
                     "Combat encounter not found.", code="ENCOUNTER_NOT_FOUND"
                 )
-            return _to_encounter_schema(enc, include_logs=True)
+            return _to_encounter_schema(enc, include_logs=True, include_effects=True)
 
     def list_encounters(
         self,
@@ -452,7 +543,13 @@ class CombatService:
             rows, total = self.combat_repo.list_encounters(
                 uow.db, hunter_id, status=status, offset=offset, limit=limit
             )
-            return ([_to_encounter_schema(r, include_logs=False) for r in rows], total)
+            return (
+                [
+                    _to_encounter_schema(r, include_logs=False, include_effects=False)
+                    for r in rows
+                ],
+                total,
+            )
 
     def cancel_encounter(
         self, uow: AbstractUnitOfWork, hunter_id: uuid.UUID, encounter_id: uuid.UUID
@@ -481,8 +578,8 @@ class CombatService:
                 raise ConflictException(
                     "Encounter could not be cancelled.", code="ENCOUNTER_NOT_ACTIVE"
                 )
-            uow.db.refresh(enc, ["enemy", "action_logs"])
-            return _to_encounter_schema(enc, include_logs=True)
+            uow.db.refresh(enc, ["enemy", "action_logs", "status_effects"])
+            return _to_encounter_schema(enc, include_logs=True, include_effects=True)
 
     # ---- Turn Resolution & Rewards ----
 
@@ -558,6 +655,217 @@ class CombatService:
             events.extend(reward_res.events)
         return snapshot, events
 
+    def _apply_status_specs(
+        self,
+        uow: AbstractUnitOfWork,
+        enc: CombatEncounter,
+        active_fx: List[ActiveStatusEffect],
+        specs: List[StatusEffectSpec],
+        *,
+        turn_number: int,
+        seed_tag: str,
+        enemy_immunities: Set[str],
+        enemy_resistances: Dict[str, float],
+    ) -> List[ActiveStatusEffect]:
+        for idx, spec in enumerate(specs):
+            imm = enemy_immunities if spec.target == StatusEffectTarget.ENEMY else None
+            res = enemy_resistances if spec.target == StatusEffectTarget.ENEMY else None
+            active_fx, app_res = self.status_effect_engine.apply_effect(
+                active_fx,
+                spec,
+                current_turn=turn_number,
+                immunities=imm,
+                resistances=res,
+                rng_seed=_derive_seed(enc.rng_seed, turn_number, f"{seed_tag}:{idx}"),
+            )
+            if app_res.outcome == "resisted":
+                uow.collect_event(
+                    DomainEvent(
+                        event_type=EventType.COMBAT_STATUS_RESISTED,
+                        user_id=enc.hunter_id,
+                        source="CombatService",
+                        data={
+                            "encounter_id": str(enc.id),
+                            "effect_type": spec.effect_type.value,
+                            "target": spec.target.value,
+                            "turn": turn_number,
+                            "reason": app_res.reason,
+                        },
+                    )
+                )
+            elif app_res.outcome in ("applied", "refreshed", "stacked", "replaced") and app_res.effect is not None:
+                uow.collect_event(
+                    DomainEvent(
+                        event_type=EventType.COMBAT_STATUS_APPLIED,
+                        user_id=enc.hunter_id,
+                        source="CombatService",
+                        data={
+                            "encounter_id": str(enc.id),
+                            "effect_id": str(app_res.effect.id),
+                            "effect_type": app_res.effect.effect_type.value,
+                            "target": app_res.effect.target.value,
+                            "outcome": app_res.outcome,
+                            "stacks": app_res.effect.stacks,
+                            "remaining_turns": app_res.effect.remaining_turns,
+                            "source": app_res.effect.source.value,
+                            "turn": turn_number,
+                        },
+                    )
+                )
+        return active_fx
+
+    def _emit_tick_events(
+        self,
+        uow: AbstractUnitOfWork,
+        enc: CombatEncounter,
+        triggers: list,
+        *,
+        turn_number: int,
+    ) -> None:
+        for trig in triggers:
+            if trig.kind in ("dot", "hot"):
+                uow.collect_event(
+                    DomainEvent(
+                        event_type=EventType.COMBAT_STATUS_TRIGGERED,
+                        user_id=enc.hunter_id,
+                        source="CombatService",
+                        data={
+                            "encounter_id": str(enc.id),
+                            "effect_id": str(trig.effect_id),
+                            "effect_type": trig.effect_type.value,
+                            "target": trig.target.value,
+                            "kind": trig.kind,
+                            "amount": trig.amount,
+                            "stacks": trig.stacks,
+                            "turn": turn_number,
+                        },
+                    )
+                )
+
+    def _emit_expired_events(
+        self,
+        uow: AbstractUnitOfWork,
+        enc: CombatEncounter,
+        expired: List[ActiveStatusEffect],
+        *,
+        turn_number: int,
+    ) -> None:
+        for fx in expired:
+            uow.collect_event(
+                DomainEvent(
+                    event_type=EventType.COMBAT_STATUS_EXPIRED,
+                    user_id=enc.hunter_id,
+                    source="CombatService",
+                    data={
+                        "encounter_id": str(enc.id),
+                        "effect_id": str(fx.id),
+                        "effect_type": fx.effect_type.value,
+                        "target": fx.target.value,
+                        "turn": turn_number,
+                    },
+                )
+            )
+
+    def _finalize_victory(
+        self,
+        uow: AbstractUnitOfWork,
+        enc: CombatEncounter,
+        enemy: EnemyDefinition,
+        now: datetime,
+        new_turn: int,
+    ) -> None:
+        enc.status = EncounterStatus.VICTORY
+        enc.ended_at = now
+        enc.reward_claimed = True
+        snapshot, reward_events = self._grant_victory_rewards_atomic(uow, enc, enemy, now)
+        enc.rewards_snapshot = snapshot
+        uow.collect_events(reward_events)
+        uow.collect_event(
+            DomainEvent(
+                event_type=EventType.ENEMY_DEFEATED,
+                user_id=enc.hunter_id,
+                source="CombatService",
+                data={
+                    "encounter_id": str(enc.id),
+                    "enemy_id": str(enemy.id),
+                    "enemy_code": enemy.code,
+                    "enemy_name": enemy.name,
+                    "is_boss": enemy.is_boss,
+                    "event_id": f"combat:{enc.id}:enemy_defeated",
+                },
+            )
+        )
+        if enemy.is_boss:
+            uow.collect_event(
+                DomainEvent(
+                    event_type=EventType.BOSS_DEFEATED,
+                    user_id=enc.hunter_id,
+                    source="CombatService",
+                    data={
+                        "encounter_id": str(enc.id),
+                        "enemy_id": str(enemy.id),
+                        "boss_name": enemy.name,
+                        "enemy_code": enemy.code,
+                        "event_id": f"combat:{enc.id}:boss_defeated",
+                    },
+                )
+            )
+        uow.collect_event(
+            DomainEvent(
+                event_type=EventType.COMBAT_VICTORY,
+                user_id=enc.hunter_id,
+                source="CombatService",
+                data={
+                    "encounter_id": str(enc.id),
+                    "enemy_code": enemy.code,
+                    "turns": new_turn,
+                    "rewards": snapshot,
+                },
+            )
+        )
+
+    def _finalize_defeat(
+        self,
+        uow: AbstractUnitOfWork,
+        enc: CombatEncounter,
+        enemy: EnemyDefinition,
+        now: datetime,
+        new_turn: int,
+    ) -> None:
+        enc.status = EncounterStatus.DEFEAT
+        enc.ended_at = now
+        uow.collect_event(
+            DomainEvent(
+                event_type=EventType.COMBAT_DEFEAT,
+                user_id=enc.hunter_id,
+                source="CombatService",
+                data={
+                    "encounter_id": str(enc.id),
+                    "enemy_code": enemy.code,
+                    "turns": new_turn,
+                },
+            )
+        )
+
+    def _commit_turn_response(
+        self,
+        uow: AbstractUnitOfWork,
+        enc: CombatEncounter,
+        active_fx: List[ActiveStatusEffect],
+        actions_created: List[CombatActionLog],
+    ) -> CombatTurnResponse:
+        self.combat_repo.sync_status_effects(uow.db, enc, active_fx)
+        uow.flush()
+        uow.db.refresh(enc, ["enemy", "action_logs", "status_effects"])
+        return CombatTurnResponse(
+            encounter=_to_encounter_schema(
+                enc, include_logs=True, include_effects=True
+            ),
+            actions_executed=[
+                CombatActionLogSchema.model_validate(a) for a in actions_created
+            ],
+        )
+
     def submit_action(
         self,
         uow: AbstractUnitOfWork,
@@ -568,7 +876,23 @@ class CombatService:
         skill_id: Optional[uuid.UUID] = None,
         idempotency_key: Optional[str] = None,
     ) -> CombatTurnResponse:
-        """Resolve one server-authoritative combat turn with idempotency and CAS concurrency."""
+        """Resolve one server-authoritative combat turn with status effects, idempotency, and CAS concurrency.
+
+        Turn tick order (Sprint 8 Module 3):
+        1. Lock encounter, verify ownership, replay idempotency key if already processed.
+        2. Validate ACTIVE status, expiration, and optimistic turn CAS (turn_number + 1).
+        3. Player start-of-turn: tick DOT/HOT effects (max once/turn); check DEFEAT.
+        4. Check player CC: SILENCE rejects SKILL; STUN/FREEZE skips player action.
+        5. Recompute modified stats (base snapshot -> flat -> percentage -> clamp).
+        6. Resolve player action, damage reduction, shield absorption, and skill status specs.
+        7. Decrement/expire player effects with applied_turn < new_turn.
+        8. Check enemy HP -> VICTORY if <= 0.
+        9. Enemy start-of-turn: tick DOT/HOT effects; check VICTORY.
+        10. Enemy action (skipped if STUN/FREEZE), defend/reduction/shield mitigation, enemy status specs.
+        11. Decrement/expire enemy effects with applied_turn < new_turn.
+        12. Check player HP -> DEFEAT if <= 0.
+        13. Reconcile combat_status_effects, logs, events, and encounter atomically.
+        """
         now = datetime.now(timezone.utc)
         expired_hit = False
 
@@ -591,7 +915,9 @@ class CombatService:
                 )
                 if prev_log is not None:
                     return CombatTurnResponse(
-                        encounter=_to_encounter_schema(enc, include_logs=True),
+                        encounter=_to_encounter_schema(
+                            enc, include_logs=True, include_effects=True
+                        ),
                         actions_executed=[CombatActionLogSchema.model_validate(prev_log)],
                         replayed=True,
                     )
@@ -615,7 +941,6 @@ class CombatService:
                 uow.commit()
                 expired_hit = True
             else:
-                # Optimistic turn CAS guarantees only one concurrent request executes turn N+1
                 expected_turn = enc.turn_number
                 new_turn = expected_turn + 1
                 cas = uow.db.execute(
@@ -635,18 +960,91 @@ class CombatService:
                 enc.turn_number = new_turn
 
                 enemy = enc.enemy
-                if enc.player_stats_snapshot:
-                    player_p = self._participant_from_snapshot(enc.player_stats_snapshot)
-                else:
-                    player_p, _, _ = self._compute_player_participant(uow, hunter_id)
-                enemy_p = self._enemy_participant(enemy)
+                enemy_imm, enemy_res = _enemy_resistances(enemy)
+                base_player_p = (
+                    self._participant_from_snapshot(enc.player_stats_snapshot)
+                    if enc.player_stats_snapshot
+                    else self._compute_player_participant(uow, hunter_id)[0]
+                )
+                base_enemy_p = self._enemy_participant(enemy)
+                active_fx = _active_effects_from_orm(enc)
 
                 actions_created: List[CombatActionLog] = []
                 cooldowns = dict(enc.skill_cooldowns or {})
-                mp_spent = 0
                 is_defending = False
 
-                if action_type == CombatActionType.FLEE:
+                # --- Step 3: Player start-of-turn DOT/HOT & CC check ---
+                p_tick = self.status_effect_engine.process_start_of_turn(
+                    active_fx,
+                    target=StatusEffectTarget.PLAYER,
+                    current_hp=enc.player_hp,
+                    max_hp=enc.player_max_hp,
+                    current_turn=new_turn,
+                )
+                enc.player_hp = p_tick.new_hp
+                self._emit_tick_events(uow, enc, p_tick.triggers, turn_number=new_turn)
+                if p_tick.dot_damage > 0 or p_tick.hot_healing > 0:
+                    parts: List[str] = []
+                    if p_tick.dot_damage > 0:
+                        parts.append(f"took {p_tick.dot_damage} periodic damage")
+                    if p_tick.hot_healing > 0:
+                        parts.append(f"healed {p_tick.hot_healing} HP")
+                    tick_log = CombatActionLog(
+                        encounter_id=enc.id,
+                        turn_number=new_turn,
+                        actor="player",
+                        action_type="STATUS_TICK",
+                        is_hit=True,
+                        is_evaded=False,
+                        is_critical=False,
+                        damage_dealt=p_tick.dot_damage,
+                        mp_spent=0,
+                        target_hp_after=enc.player_hp,
+                        summary=f"{base_player_p.name} " + " and ".join(parts) + ".",
+                    )
+                    uow.db.add(tick_log)
+                    actions_created.append(tick_log)
+
+                if enc.player_hp <= 0:
+                    self._finalize_defeat(uow, enc, enemy, now, new_turn)
+                    return self._commit_turn_response(
+                        uow, enc, active_fx, actions_created
+                    )
+
+                # --- Step 4: Player CC restriction checks ---
+                if not p_tick.is_action_blocked and p_tick.is_skill_blocked and action_type == CombatActionType.SKILL:
+                    raise ValidationException(
+                        "You are silenced and cannot use skills.",
+                        code="PLAYER_SILENCED",
+                    )
+
+                # --- Step 5: Compute effective stats for player action ---
+                p_eff = self.status_effect_engine.compute_modified_participant(
+                    base_player_p, active_fx, target=StatusEffectTarget.PLAYER
+                )
+                e_eff = self.status_effect_engine.compute_modified_participant(
+                    base_enemy_p, active_fx, target=StatusEffectTarget.ENEMY
+                )
+
+                # --- Step 6: Player action ---
+                if p_tick.is_action_blocked:
+                    cc_log = CombatActionLog(
+                        encounter_id=enc.id,
+                        turn_number=new_turn,
+                        actor="player",
+                        action_type="STATUS_SKIPPED",
+                        idempotency_key=idempotency_key,
+                        is_hit=False,
+                        is_evaded=False,
+                        is_critical=False,
+                        damage_dealt=0,
+                        mp_spent=0,
+                        target_hp_after=enc.enemy_hp,
+                        summary=f"{base_player_p.name} is incapacitated and loses the turn.",
+                    )
+                    uow.db.add(cc_log)
+                    actions_created.append(cc_log)
+                elif action_type == CombatActionType.FLEE:
                     enc.status = EncounterStatus.CANCELLED
                     enc.ended_at = now
                     log = CombatActionLog(
@@ -661,20 +1059,14 @@ class CombatService:
                         damage_dealt=0,
                         mp_spent=0,
                         target_hp_after=enc.enemy_hp,
-                        summary=f"{player_p.name} fled from {enemy.name}.",
+                        summary=f"{p_eff.participant.name} fled from {enemy.name}.",
                     )
                     uow.db.add(log)
                     actions_created.append(log)
-                    uow.flush()
-                    uow.db.refresh(enc, ["enemy", "action_logs"])
-                    return CombatTurnResponse(
-                        encounter=_to_encounter_schema(enc, include_logs=True),
-                        actions_executed=[
-                            CombatActionLogSchema.model_validate(a) for a in actions_created
-                        ],
+                    return self._commit_turn_response(
+                        uow, enc, active_fx, actions_created
                     )
-
-                if action_type == CombatActionType.DEFEND:
+                elif action_type == CombatActionType.DEFEND:
                     is_defending = True
                     p_log = CombatActionLog(
                         encounter_id=enc.id,
@@ -688,7 +1080,7 @@ class CombatService:
                         damage_dealt=0,
                         mp_spent=0,
                         target_hp_after=enc.enemy_hp,
-                        summary=f"{player_p.name} took a defensive stance.",
+                        summary=f"{p_eff.participant.name} took a defensive stance.",
                     )
                     uow.db.add(p_log)
                     actions_created.append(p_log)
@@ -734,7 +1126,11 @@ class CombatService:
                     if cd_turns > 0:
                         cooldowns[str(skill_id)] = new_turn + cd_turns
 
-                    dmg = max(1, int(payload.damage_multiplier * player_p.magic_power))
+                    raw_dmg = int(payload.damage_multiplier * p_eff.participant.magic_power)
+                    dmg = max(1, int(round(raw_dmg * (1.0 - e_eff.damage_reduction_pct)))) if raw_dmg > 0 else 0
+                    active_fx, dmg, _absorbed = self.status_effect_engine.absorb_shield(
+                        active_fx, target=StatusEffectTarget.ENEMY, incoming_damage=dmg
+                    )
                     enc.enemy_hp = max(0, enc.enemy_hp - dmg)
                     p_log = CombatActionLog(
                         encounter_id=enc.id,
@@ -749,10 +1145,26 @@ class CombatService:
                         damage_dealt=dmg,
                         mp_spent=mp_spent,
                         target_hp_after=enc.enemy_hp,
-                        summary=f"{player_p.name} cast {skill_tpl.name} for {dmg} damage.",
+                        summary=f"{p_eff.participant.name} cast {skill_tpl.name} for {dmg} damage.",
                     )
                     uow.db.add(p_log)
                     actions_created.append(p_log)
+
+                    # Apply authoritative status effects declared on Skill.scaling
+                    skill_specs = self.status_effect_engine.specs_from_skill_scaling(
+                        skill_tpl.scaling, source_id=str(skill_tpl.id)
+                    )
+                    if skill_specs:
+                        active_fx = self._apply_status_specs(
+                            uow,
+                            enc,
+                            active_fx,
+                            skill_specs,
+                            turn_number=new_turn,
+                            seed_tag="player_fx",
+                            enemy_immunities=enemy_imm,
+                            enemy_resistances=enemy_res,
+                        )
                 else:
                     atk_type = (
                         "magical"
@@ -760,20 +1172,27 @@ class CombatService:
                         else "physical"
                     )
                     round_res = self.combat_engine.execute_combat_round(
-                        attacker=player_p,
-                        defender=enemy_p,
+                        attacker=p_eff.participant,
+                        defender=e_eff.participant,
                         attack_type=atk_type,
                         target_hp=enc.enemy_hp,
                         rng_seed=_derive_seed(enc.rng_seed, new_turn, "player"),
                     )
                     assert round_res.data is not None
                     rr = round_res.data
-                    enc.enemy_hp = rr.remaining_target_hp
+                    dmg = rr.damage_dealt
+                    if rr.is_hit and dmg > 0 and e_eff.damage_reduction_pct > 0.0:
+                        dmg = max(1, int(round(dmg * (1.0 - e_eff.damage_reduction_pct))))
+                    if rr.is_hit and dmg > 0:
+                        active_fx, dmg, _absorbed = self.status_effect_engine.absorb_shield(
+                            active_fx, target=StatusEffectTarget.ENEMY, incoming_damage=dmg
+                        )
+                    enc.enemy_hp = max(0, enc.enemy_hp - dmg) if rr.is_hit else enc.enemy_hp
                     summary = (
-                        f"{player_p.name} dealt {rr.damage_dealt} damage to {enemy.name}"
+                        f"{p_eff.participant.name} dealt {dmg} damage to {enemy.name}"
                         + (" (CRIT!)." if rr.is_critical else ".")
                         if rr.is_hit
-                        else f"{player_p.name}'s attack missed {enemy.name}."
+                        else f"{p_eff.participant.name}'s attack missed {enemy.name}."
                     )
                     p_log = CombatActionLog(
                         encounter_id=enc.id,
@@ -784,7 +1203,7 @@ class CombatService:
                         is_hit=rr.is_hit,
                         is_evaded=rr.is_evaded,
                         is_critical=rr.is_critical,
-                        damage_dealt=rr.damage_dealt,
+                        damage_dealt=dmg,
                         mp_spent=0,
                         target_hp_after=enc.enemy_hp,
                         summary=summary,
@@ -795,64 +1214,85 @@ class CombatService:
                 enc.player_defending = is_defending
                 enc.skill_cooldowns = cooldowns
 
-                # Victory resolution
+                # --- Step 7: Decrement/expire player effects from earlier turns ---
+                active_fx, p_expired = self.status_effect_engine.decrement_and_expire(
+                    active_fx, target=StatusEffectTarget.PLAYER, current_turn=new_turn
+                )
+                self._emit_expired_events(uow, enc, p_expired, turn_number=new_turn)
+
+                # --- Step 8: Check victory from player action ---
                 if enc.enemy_hp <= 0:
-                    enc.status = EncounterStatus.VICTORY
-                    enc.ended_at = now
-                    enc.reward_claimed = True
-                    snapshot, reward_events = self._grant_victory_rewards_atomic(
-                        uow, enc, enemy, now
+                    self._finalize_victory(uow, enc, enemy, now, new_turn)
+                    return self._commit_turn_response(
+                        uow, enc, active_fx, actions_created
                     )
-                    enc.rewards_snapshot = snapshot
-                    uow.collect_events(reward_events)
-                    uow.collect_event(
-                        DomainEvent(
-                            event_type=EventType.ENEMY_DEFEATED,
-                            user_id=hunter_id,
-                            source="CombatService",
-                            data={
-                                "encounter_id": str(enc.id),
-                                "enemy_id": str(enemy.id),
-                                "enemy_code": enemy.code,
-                                "enemy_name": enemy.name,
-                                "is_boss": enemy.is_boss,
-                                "event_id": f"combat:{enc.id}:enemy_defeated",
-                            },
-                        )
+
+                # --- Step 9: Enemy start-of-turn DOT/HOT & CC check ---
+                e_tick = self.status_effect_engine.process_start_of_turn(
+                    active_fx,
+                    target=StatusEffectTarget.ENEMY,
+                    current_hp=enc.enemy_hp,
+                    max_hp=enc.enemy_max_hp,
+                    current_turn=new_turn,
+                )
+                enc.enemy_hp = e_tick.new_hp
+                self._emit_tick_events(uow, enc, e_tick.triggers, turn_number=new_turn)
+                if e_tick.dot_damage > 0 or e_tick.hot_healing > 0:
+                    e_parts: List[str] = []
+                    if e_tick.dot_damage > 0:
+                        e_parts.append(f"took {e_tick.dot_damage} periodic damage")
+                    if e_tick.hot_healing > 0:
+                        e_parts.append(f"healed {e_tick.hot_healing} HP")
+                    e_tick_log = CombatActionLog(
+                        encounter_id=enc.id,
+                        turn_number=new_turn,
+                        actor="enemy",
+                        action_type="STATUS_TICK",
+                        is_hit=True,
+                        is_evaded=False,
+                        is_critical=False,
+                        damage_dealt=e_tick.dot_damage,
+                        mp_spent=0,
+                        target_hp_after=enc.enemy_hp,
+                        summary=f"{enemy.name} " + " and ".join(e_parts) + ".",
                     )
-                    if enemy.is_boss:
-                        uow.collect_event(
-                            DomainEvent(
-                                event_type=EventType.BOSS_DEFEATED,
-                                user_id=hunter_id,
-                                source="CombatService",
-                                data={
-                                    "encounter_id": str(enc.id),
-                                    "enemy_id": str(enemy.id),
-                                    "boss_name": enemy.name,
-                                    "enemy_code": enemy.code,
-                                    "event_id": f"combat:{enc.id}:boss_defeated",
-                                },
-                            )
-                        )
-                    uow.collect_event(
-                        DomainEvent(
-                            event_type=EventType.COMBAT_VICTORY,
-                            user_id=hunter_id,
-                            source="CombatService",
-                            data={
-                                "encounter_id": str(enc.id),
-                                "enemy_code": enemy.code,
-                                "turns": new_turn,
-                                "rewards": snapshot,
-                            },
-                        )
+                    uow.db.add(e_tick_log)
+                    actions_created.append(e_tick_log)
+
+                if enc.enemy_hp <= 0:
+                    self._finalize_victory(uow, enc, enemy, now, new_turn)
+                    return self._commit_turn_response(
+                        uow, enc, active_fx, actions_created
                     )
+
+                # --- Step 10: Enemy attack (unless stunned/frozen) ---
+                if e_tick.is_action_blocked:
+                    e_cc_log = CombatActionLog(
+                        encounter_id=enc.id,
+                        turn_number=new_turn,
+                        actor="enemy",
+                        action_type="STATUS_SKIPPED",
+                        is_hit=False,
+                        is_evaded=False,
+                        is_critical=False,
+                        damage_dealt=0,
+                        mp_spent=0,
+                        target_hp_after=enc.player_hp,
+                        summary=f"{enemy.name} is incapacitated and skips the turn.",
+                    )
+                    uow.db.add(e_cc_log)
+                    actions_created.append(e_cc_log)
                 else:
-                    # Enemy counterattack turn
+                    # Recompute modified stats to reflect buffs/debuffs applied during player action
+                    p_eff = self.status_effect_engine.compute_modified_participant(
+                        base_player_p, active_fx, target=StatusEffectTarget.PLAYER
+                    )
+                    e_eff = self.status_effect_engine.compute_modified_participant(
+                        base_enemy_p, active_fx, target=StatusEffectTarget.ENEMY
+                    )
                     e_res = self.combat_engine.execute_combat_round(
-                        attacker=enemy_p,
-                        defender=player_p,
+                        attacker=e_eff.participant,
+                        defender=p_eff.participant,
                         attack_type="physical",
                         target_hp=enc.player_hp,
                         rng_seed=_derive_seed(enc.rng_seed, new_turn, "enemy"),
@@ -862,11 +1302,17 @@ class CombatService:
                     dmg = er.damage_dealt
                     if is_defending and dmg > 0:
                         dmg = max(1, int(dmg * 0.6))
+                    if dmg > 0 and p_eff.damage_reduction_pct > 0.0:
+                        dmg = max(1, int(round(dmg * (1.0 - p_eff.damage_reduction_pct))))
+                    if dmg > 0:
+                        active_fx, dmg, _absorbed = self.status_effect_engine.absorb_shield(
+                            active_fx, target=StatusEffectTarget.PLAYER, incoming_damage=dmg
+                        )
                     enc.player_hp = max(0, enc.player_hp - dmg)
                     e_summary = (
-                        f"{enemy.name} dealt {dmg} damage to {player_p.name}."
+                        f"{enemy.name} dealt {dmg} damage to {p_eff.participant.name}."
                         if er.is_hit
-                        else f"{enemy.name}'s attack missed {player_p.name}."
+                        else f"{enemy.name}'s attack missed {p_eff.participant.name}."
                     )
                     e_log = CombatActionLog(
                         encounter_id=enc.id,
@@ -884,29 +1330,34 @@ class CombatService:
                     uow.db.add(e_log)
                     actions_created.append(e_log)
 
-                    if enc.player_hp <= 0:
-                        enc.status = EncounterStatus.DEFEAT
-                        enc.ended_at = now
-                        uow.collect_event(
-                            DomainEvent(
-                                event_type=EventType.COMBAT_DEFEAT,
-                                user_id=hunter_id,
-                                source="CombatService",
-                                data={
-                                    "encounter_id": str(enc.id),
-                                    "enemy_code": enemy.code,
-                                    "turns": new_turn,
-                                },
-                            )
+                    if er.is_hit and enemy.status_effects:
+                        enemy_specs = self.status_effect_engine.specs_from_enemy_definitions(
+                            enemy.status_effects, source_id=str(enemy.id)
                         )
+                        if enemy_specs:
+                            active_fx = self._apply_status_specs(
+                                uow,
+                                enc,
+                                active_fx,
+                                enemy_specs,
+                                turn_number=new_turn,
+                                seed_tag="enemy_fx",
+                                enemy_immunities=enemy_imm,
+                                enemy_resistances=enemy_res,
+                            )
 
-                uow.flush()
-                uow.db.refresh(enc, ["enemy", "action_logs"])
-                return CombatTurnResponse(
-                    encounter=_to_encounter_schema(enc, include_logs=True),
-                    actions_executed=[
-                        CombatActionLogSchema.model_validate(a) for a in actions_created
-                    ],
+                # --- Step 11: Decrement/expire enemy effects from earlier turns ---
+                active_fx, e_expired = self.status_effect_engine.decrement_and_expire(
+                    active_fx, target=StatusEffectTarget.ENEMY, current_turn=new_turn
+                )
+                self._emit_expired_events(uow, enc, e_expired, turn_number=new_turn)
+
+                # --- Step 12: Check defeat ---
+                if enc.player_hp <= 0:
+                    self._finalize_defeat(uow, enc, enemy, now, new_turn)
+
+                return self._commit_turn_response(
+                    uow, enc, active_fx, actions_created
                 )
 
         if expired_hit:

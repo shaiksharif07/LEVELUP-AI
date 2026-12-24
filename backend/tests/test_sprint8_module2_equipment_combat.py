@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, select
+from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -515,19 +515,44 @@ def test_migration_0013_upgrade_and_safe_downgrade_guard(tmp_path: Path):
     factory = sessionmaker(bind=engine)
     with factory() as db:
         u = _create_user(db, "mig0013_user", level=5)
-        e = _create_enemy(db, "mig0013_enemy")
-        enc = CombatService().start_encounter(SQLAlchemyUnitOfWork(db), u.id, e.id, rng_seed=5)
-        enc_id = enc.id
-        assert enc.player_stats_snapshot is not None
+        u_id = u.id.hex
+    enc_id = uuid.uuid4()
+    with engine.begin() as conn:
+        e_id = uuid.uuid4().hex
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            text(
+                "INSERT INTO enemy_definitions (id, code, name, enemy_type, level, difficulty_rating, max_hp, attack_power, "
+                "magic_power, defense, magic_defense, accuracy, evasion, critical_chance, critical_damage, "
+                "xp_reward, gold_reward, is_boss, is_active, created_at, updated_at) "
+                "VALUES (:id, 'mig0013_enemy', 'Mig Enemy', 'MINION', 1, 1, 100, 10, 5, 5, 5, 0.9, 0.0, 0.05, 1.5, 10, 10, 0, 1, :ts, :ts)"
+            ),
+            {"id": e_id, "ts": now_iso},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO combat_encounters (id, hunter_id, enemy_id, status, turn_number, player_hp, player_max_hp, "
+                "player_mp, player_max_mp, enemy_hp, enemy_max_hp, player_defending, skill_cooldowns, rng_seed, "
+                "reward_claimed, player_stats_snapshot, started_at, updated_at) "
+                "VALUES (:id, :uid, :eid, 'ACTIVE', 0, 100, 100, 50, 50, 100, 100, 0, '{}', 5, 0, :snap, :ts, :ts)"
+            ),
+            {
+                "id": enc_id.hex,
+                "uid": u_id,
+                "eid": e_id,
+                "snap": '{"snapshot_version": 1}',
+                "ts": now_iso,
+            },
+        )
 
     with pytest.raises(RuntimeError, match="Cannot safely downgrade 0013_combat_player_snapshot"):
         command.downgrade(cfg, "0012_combat_and_encounters")
 
     # Verify the encounter and snapshot survived untouched
-    with factory() as db:
-        reloaded = db.get(CombatEncounter, enc_id)
-        assert reloaded is not None
-        assert reloaded.player_stats_snapshot is not None
-        assert reloaded.player_stats_snapshot["snapshot_version"] == 1
-        assert reloaded.started_at is not None or datetime.now(timezone.utc) is not None
+    with engine.connect() as conn:
+        snap_raw = conn.execute(
+            text("SELECT player_stats_snapshot FROM combat_encounters WHERE id = :id"),
+            {"id": enc_id.hex},
+        ).scalar_one()
+        assert '"snapshot_version": 1' in str(snap_raw)
     engine.dispose()

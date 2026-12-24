@@ -1,7 +1,7 @@
 """Repository for reusable EnemyDefinition records, CombatEncounters, logs, and reward claims."""
 
 import uuid
-from typing import List, Optional, Tuple
+from typing import TYPE_CHECKING, List, Optional, Tuple
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
@@ -10,10 +10,14 @@ from app.models.combat import (
     CombatActionLog,
     CombatEncounter,
     CombatRewardClaim,
+    CombatStatusEffect,
     EncounterStatus,
     EnemyDefinition,
     EnemyType,
 )
+
+if TYPE_CHECKING:
+    from app.engines.status_effect_engine import ActiveStatusEffect
 
 
 class CombatRepository:
@@ -77,6 +81,7 @@ class CombatRepository:
             .options(
                 selectinload(CombatEncounter.enemy),
                 selectinload(CombatEncounter.action_logs),
+                selectinload(CombatEncounter.status_effects),
             )
             .where(CombatEncounter.id == encounter_id)
         )
@@ -142,3 +147,55 @@ class CombatRepository:
             .scalars()
             .first()
         )
+
+    def sync_status_effects(
+        self,
+        db: Session,
+        encounter: CombatEncounter,
+        active_effects: List["ActiveStatusEffect"],
+    ) -> None:
+        """Reconcile CombatStatusEffect ORM rows in-place inside the active transaction."""
+        existing_by_id = {fx.id: fx for fx in (encounter.status_effects or [])}
+        kept_ids: set[uuid.UUID] = set()
+
+        for fx in active_effects:
+            kept_ids.add(fx.id)
+            row = existing_by_id.get(fx.id)
+            if row is None:
+                row = CombatStatusEffect(
+                    id=fx.id,
+                    encounter_id=encounter.id,
+                    effect_type=fx.effect_type.value,
+                    category=fx.category.value,
+                    source=fx.source.value,
+                    source_id=fx.source_id,
+                    target=fx.target.value,
+                    magnitude=float(fx.magnitude),
+                    is_percentage=bool(fx.is_percentage),
+                    remaining_turns=int(fx.remaining_turns),
+                    max_duration=int(fx.max_duration),
+                    stacks=int(fx.stacks),
+                    max_stacks=int(fx.max_stacks),
+                    stack_policy=fx.stack_policy.value,
+                    shield_remaining=int(fx.shield_remaining),
+                    applied_turn=int(fx.applied_turn),
+                    last_tick_turn=fx.last_tick_turn,
+                )
+                db.add(row)
+            else:
+                row.magnitude = float(fx.magnitude)
+                row.is_percentage = bool(fx.is_percentage)
+                row.remaining_turns = int(fx.remaining_turns)
+                row.max_duration = int(fx.max_duration)
+                row.stacks = int(fx.stacks)
+                row.max_stacks = int(fx.max_stacks)
+                row.stack_policy = fx.stack_policy.value
+                row.shield_remaining = int(fx.shield_remaining)
+                row.applied_turn = int(fx.applied_turn)
+                row.last_tick_turn = fx.last_tick_turn
+                row.source = fx.source.value
+                row.source_id = fx.source_id
+
+        for old_id, old_row in existing_by_id.items():
+            if old_id not in kept_ids:
+                db.delete(old_row)

@@ -80,3 +80,10 @@ class EventType(str, Enum):
     BOSS_DEFEATED = "boss_defeated"
     COMBAT_VICTORY = "combat_victory"
     COMBAT_DEFEAT = "combat_defeat"
+
+    # Combat Status Effect events (Sprint 8 Module 3)
+    COMBAT_STATUS_APPLIED = "combat_status_applied"
+    COMBAT_STATUS_EXPIRED = "combat_status_expired"
+    COMBAT_STATUS_REMOVED = "combat_status_removed"
+    COMBAT_STATUS_RESISTED = "combat_status_resisted"
+    COMBAT_STATUS_TRIGGERED = "combat_status_triggered"

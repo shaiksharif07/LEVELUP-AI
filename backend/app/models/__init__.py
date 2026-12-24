@@ -13,6 +13,7 @@ from app.models.combat import (
     CombatActionType,
     CombatEncounter,
     CombatRewardClaim,
+    CombatStatusEffect,
     EncounterStatus,
     EnemyDefinition,
     EnemyType,
@@ -229,4 +230,5 @@ __all__ = [
     "CombatEncounter",
     "CombatActionLog",
     "CombatRewardClaim",
+    "CombatStatusEffect",
 ]

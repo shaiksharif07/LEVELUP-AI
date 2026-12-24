@@ -2,6 +2,7 @@ import uuid
 from typing import List, Tuple
 
 from app.core.events.event_bus import event_bus
+from app.core.exceptions import ForbiddenException
 from app.core.unit_of_work import AbstractUnitOfWork
 from app.engines.quest_generation_engine import QuestGenerationEngine
 from app.engines.quest_lifecycle_engine import QuestLifecycleEngine
@@ -72,6 +73,19 @@ class QuestCommandService:
             hq = self.hunter_quest_repository.get_by_id(uow, hunter_quest_id)
             if not hq or hq.hunter_id != hunter_id:
                 raise ValueError("Quest not found")
+            # Block client-driven progress spoofing on server-authoritative objective quests (GAP-03)
+            has_server_objectives = bool(getattr(hq, "objectives", None)) or bool(
+                hq.quest
+                and any(
+                    getattr(cond, "objective_type", None) is not None
+                    for cond in (hq.quest.conditions or [])
+                )
+            )
+            if has_server_objectives:
+                raise ForbiddenException(
+                    "Quest progress is server-authoritative and cannot be incremented directly by clients.",
+                    code="QUEST_PROGRESS_SERVER_AUTHORITATIVE",
+                )
             hq, events = self.lifecycle_engine.update_progress(
                 uow, hunter_quest_id, increment
             )

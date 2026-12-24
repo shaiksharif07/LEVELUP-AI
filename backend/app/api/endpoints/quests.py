@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db
+from app.core.exceptions import ForbiddenException
 from app.core.rate_limit import RateLimiter
 from app.core.unit_of_work import SQLAlchemyUnitOfWork
 from app.engines.quest_generation_engine import QuestGenerationEngine
@@ -139,11 +140,11 @@ def generate_quests(
         return wrap_error(
             status.HTTP_400_BAD_REQUEST, "GENERATION_ERROR", str(e), x_correlation_id
         )
-    except Exception as e:
+    except Exception:
         return wrap_error(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
             "INTERNAL_ERROR",
-            str(e),
+            "An unexpected error occurred.",
             x_correlation_id,
         )
 
@@ -205,11 +206,11 @@ def list_active_quests(
         return wrap_success(
             paginated_data, "Active quests retrieved.", x_correlation_id, t0
         )
-    except Exception as e:
+    except Exception:
         return wrap_error(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
             "INTERNAL_ERROR",
-            str(e),
+            "An unexpected error occurred.",
             x_correlation_id,
         )
 
@@ -233,11 +234,11 @@ def get_quest_dashboard(
         return wrap_success(
             stats, "Quest dashboard statistics retrieved.", x_correlation_id, t0
         )
-    except Exception as e:
+    except Exception:
         return wrap_error(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
             "INTERNAL_ERROR",
-            str(e),
+            "An unexpected error occurred.",
             x_correlation_id,
         )
 
@@ -281,11 +282,11 @@ def get_quest_history(
         return wrap_success(
             paginated_data, "Quest history retrieved.", x_correlation_id, t0
         )
-    except Exception as e:
+    except Exception:
         return wrap_error(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
             "INTERNAL_ERROR",
-            str(e),
+            "An unexpected error occurred.",
             x_correlation_id,
         )
 
@@ -347,9 +348,9 @@ def get_active_quests_only(
             x_correlation_id,
             t0,
         )
-    except Exception as e:
+    except Exception:
         return wrap_error(
-            status.HTTP_500_INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", str(e), x_correlation_id
+            status.HTTP_500_INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "An unexpected error occurred.", x_correlation_id
         )
 
 
@@ -395,9 +396,9 @@ def get_quest_progress_summary(
         )
         items = [QuestDetailResponse.from_orm_entity(q).model_dump() for q in rows]
         return wrap_success(items, "Quest progress retrieved.", x_correlation_id, t0)
-    except Exception as e:
+    except Exception:
         return wrap_error(
-            status.HTTP_500_INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", str(e), x_correlation_id
+            status.HTTP_500_INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "An unexpected error occurred.", x_correlation_id
         )
 
 
@@ -427,11 +428,11 @@ def get_quest_by_id(
             )
         data = QuestDetailResponse.from_orm_entity(hq).model_dump()
         return wrap_success(data, "Quest details retrieved.", x_correlation_id, t0)
-    except Exception as e:
+    except Exception:
         return wrap_error(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
             "INTERNAL_ERROR",
-            str(e),
+            "An unexpected error occurred.",
             x_correlation_id,
         )
 
@@ -465,6 +466,10 @@ def accept_quest(
         return wrap_error(
             status.HTTP_404_NOT_FOUND, "QUEST_NOT_FOUND", str(e), x_correlation_id
         )
+    except ForbiddenException as e:
+        return wrap_error(
+            status.HTTP_403_FORBIDDEN, e.code, e.message, x_correlation_id
+        )
     except Exception as e:
         return wrap_error(
             status.HTTP_400_BAD_REQUEST, "STATE_ERROR", str(e), x_correlation_id
@@ -495,6 +500,10 @@ def start_quest(
     except ValueError as e:
         return wrap_error(
             status.HTTP_404_NOT_FOUND, "QUEST_NOT_FOUND", str(e), x_correlation_id
+        )
+    except ForbiddenException as e:
+        return wrap_error(
+            status.HTTP_403_FORBIDDEN, e.code, e.message, x_correlation_id
         )
     except Exception as e:
         return wrap_error(
@@ -537,6 +546,10 @@ def update_progress(
     except ValueError as e:
         return wrap_error(
             status.HTTP_404_NOT_FOUND, "QUEST_NOT_FOUND", str(e), x_correlation_id
+        )
+    except ForbiddenException as e:
+        return wrap_error(
+            status.HTTP_403_FORBIDDEN, e.code, e.message, x_correlation_id
         )
     except Exception as e:
         return wrap_error(
@@ -671,6 +684,10 @@ def archive_quest(
     except ValueError as e:
         return wrap_error(
             status.HTTP_404_NOT_FOUND, "QUEST_NOT_FOUND", str(e), x_correlation_id
+        )
+    except ForbiddenException as e:
+        return wrap_error(
+            status.HTTP_403_FORBIDDEN, e.code, e.message, x_correlation_id
         )
     except Exception as e:
         return wrap_error(

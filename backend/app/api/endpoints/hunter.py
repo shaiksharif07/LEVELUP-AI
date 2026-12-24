@@ -1,6 +1,6 @@
 """FastAPI endpoints for Hunter Attributes, Skills, Titles, and Achievements."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -150,10 +150,13 @@ def equip_title(
 
 @router.get("/dashboard")
 def get_hunter_dashboard(
+    inventory_limit: int = Query(50, ge=1, le=100),
+    timeline_limit: int = Query(50, ge=1, le=100),
+    notifications_limit: int = Query(50, ge=1, le=100),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Retrieve full dashboard overview for the authenticated hunter."""
+    """Retrieve bounded dashboard overview for the authenticated hunter (excludes soft-deleted items)."""
     from sqlalchemy import select
 
     from app.engines.rank_engine import get_next_rank_progress
@@ -163,9 +166,14 @@ def get_hunter_dashboard(
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile not found.")
 
-
     items = db.execute(
-        select(InventoryItem).where(InventoryItem.user_id == current_user.id)
+        select(InventoryItem)
+        .where(
+            InventoryItem.user_id == current_user.id,
+            InventoryItem.deleted_at.is_(None),
+        )
+        .order_by(InventoryItem.acquired_at.desc(), InventoryItem.id.desc())
+        .limit(inventory_limit)
     ).scalars().all()
 
     inventory_data = [
@@ -197,7 +205,8 @@ def get_hunter_dashboard(
     timeline_entries = db.execute(
         select(HunterTimeline)
         .where(HunterTimeline.user_id == current_user.id)
-        .order_by(HunterTimeline.created_at.desc())
+        .order_by(HunterTimeline.created_at.desc(), HunterTimeline.id.desc())
+        .limit(timeline_limit)
     ).scalars().all()
     timeline_data = [
         {
@@ -213,7 +222,8 @@ def get_hunter_dashboard(
     notifications_entries = db.execute(
         select(Notification)
         .where(Notification.user_id == current_user.id)
-        .order_by(Notification.created_at.desc())
+        .order_by(Notification.created_at.desc(), Notification.id.desc())
+        .limit(notifications_limit)
     ).scalars().all()
     notifications_data = [
         {

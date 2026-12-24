@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.exceptions import AuthenticationException, ForbiddenException
-from app.core.security import is_access_token_revoked
+from app.core.security import is_access_token_revoked, is_user_access_token_revoked
 from app.models.user import User, UserRole
 from app.repositories.auth_repository import SecurityRepository, UserRepository
 
@@ -58,6 +58,9 @@ async def get_current_user(
 
         if jti and is_access_token_revoked(jti):
             raise AuthenticationException("Token has been revoked.")
+
+        if is_user_access_token_revoked(user_id_str, payload.get("iat")):
+            raise AuthenticationException("Session invalidated due to password change. Please log in again.")
 
         user_id = uuid.UUID(user_id_str)
     except (JWTError, ValueError):

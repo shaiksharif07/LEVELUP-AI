@@ -4,6 +4,8 @@ import logging
 import uuid
 from typing import List, Optional
 
+from sqlalchemy import select
+
 from app.core.unit_of_work import AbstractUnitOfWork
 from app.engines.skill_engine import SkillEngine, SkillExecutionPayload
 from app.models.skill import HunterSkill
@@ -32,7 +34,11 @@ class SkillService:
     ) -> HunterSkill:
         """Unlock a new skill or upgrade an existing skill level."""
         with uow:
-            profile = uow.db.get(Profile, user_id)
+            stmt = select(Profile).where(Profile.user_id == user_id)
+            bind = uow.db.get_bind()
+            if bind is not None and bind.dialect.name == "postgresql":
+                stmt = stmt.with_for_update()
+            profile = uow.db.execute(stmt).scalars().first()
             if not profile:
                 raise ValueError("Hunter profile not found.")
 

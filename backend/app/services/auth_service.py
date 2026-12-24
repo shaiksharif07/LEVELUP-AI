@@ -16,6 +16,7 @@ from app.core.security import (
     generate_secure_token,
     get_password_hash,
     hash_token,
+    revoke_user_access_tokens,
     verify_password,
 )
 from app.models.user import User, UserRole
@@ -357,17 +358,19 @@ class AuthService:
         if not user:
             raise ValidationException("User not found.")
 
-        # Update password
+        # Update password and invalidate all existing sessions, refresh tokens, and access tokens (GAP-08)
         hashed_pw = get_password_hash(new_password)
         self.user_repo.update_password(db, user, hashed_pw)
         self.security_repo.mark_reset_token_used(db, token_hash)
-        
+        self.security_repo.revoke_all_user_sessions(db, user.id)
+        revoke_user_access_tokens(str(user.id))
+
         self.security_repo.create_audit_log(
             db=db,
             user_id=user.id,
             event_type="PASSWORD_CHANGED",
             ip_address=None,
-            details="User password reset successfully.",
+            details="User password reset successfully; all prior sessions revoked.",
         )
 
     def _issue_session_and_tokens(self, db: Session, user: User, client_meta: dict) -> TokenResponse:
@@ -429,11 +432,14 @@ class AuthService:
 
         hashed_pw = get_password_hash(new_password)
         self.user_repo.update_password(db, user, hashed_pw)
+        # Invalidate all existing sessions, refresh tokens, and access tokens (GAP-08)
+        self.security_repo.revoke_all_user_sessions(db, user_id)
+        revoke_user_access_tokens(str(user_id))
 
         self.security_repo.create_audit_log(
             db=db,
             user_id=user_id,
             event_type="PASSWORD_CHANGED",
             ip_address=None,
-            details="User password changed via active session.",
+            details="User password changed via active session; all prior sessions revoked.",
         )

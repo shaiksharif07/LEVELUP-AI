@@ -3,6 +3,8 @@
 import logging
 import uuid
 
+from sqlalchemy import select
+
 from app.core.unit_of_work import AbstractUnitOfWork
 from app.models.user import Profile
 from app.repositories.hunter_attribute_repository import HunterAttributeRepository
@@ -29,9 +31,19 @@ class HunterAttributeService:
     ) -> HunterAttributesResponse:
         """Allocate available stat points across Strength, Agility, Vitality, Intelligence, Perception, Luck."""
         with uow:
-            profile = uow.db.get(Profile, user_id)
+            stmt = select(Profile).where(Profile.user_id == user_id)
+            bind = uow.db.get_bind()
+            if bind is not None and bind.dialect.name == "postgresql":
+                stmt = stmt.with_for_update()
+            profile = uow.db.execute(stmt).scalars().first()
             if not profile:
                 raise ValueError("Hunter profile not found.")
+
+            for attr_type, points in request.allocations.items():
+                if points < 0:
+                    raise ValueError(
+                        f"Allocation for '{attr_type.value}' cannot be negative."
+                    )
 
             total_requested = sum(request.allocations.values())
             if total_requested <= 0:

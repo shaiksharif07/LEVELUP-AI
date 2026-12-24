@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from typing import List, Optional
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.unit_of_work import AbstractUnitOfWork
 from app.models.hunter import AttributeType, HunterAttributeModel
@@ -69,17 +70,41 @@ class SQLAlchemyHunterAttributeRepository(HunterAttributeRepository):
     def initialize_default_attributes(
         self, uow: AbstractUnitOfWork, user_id: uuid.UUID
     ) -> List[HunterAttributeModel]:
-        created: List[HunterAttributeModel] = []
-        for attr_enum in AttributeType:
-            record = HunterAttributeModel(
-                user_id=user_id,
-                attribute_type=attr_enum,
-                base_value=10,
-                bonus_value=0,
-                equipment_bonus=0,
-                buff_bonus=0,
+        """Idempotently initialize all 6 canonical HunterAttributeModel rows for a user."""
+        existing = list(
+            uow.db.execute(
+                select(HunterAttributeModel).where(HunterAttributeModel.user_id == user_id)
             )
-            uow.db.add(record)
-            created.append(record)
-        uow.db.flush()
-        return created
+            .scalars()
+            .all()
+        )
+        existing_types = {rec.attribute_type for rec in existing}
+        missing = [attr_enum for attr_enum in AttributeType if attr_enum not in existing_types]
+        if not missing:
+            return existing
+
+        try:
+            with uow.db.begin_nested():
+                for attr_enum in missing:
+                    uow.db.add(
+                        HunterAttributeModel(
+                            user_id=user_id,
+                            attribute_type=attr_enum,
+                            base_value=10,
+                            bonus_value=0,
+                            equipment_bonus=0,
+                            buff_bonus=0,
+                        )
+                    )
+                uow.db.flush()
+        except IntegrityError:
+            # Concurrent initializer created one or more rows; re-query canonical set
+            pass
+
+        return list(
+            uow.db.execute(
+                select(HunterAttributeModel).where(HunterAttributeModel.user_id == user_id)
+            )
+            .scalars()
+            .all()
+        )

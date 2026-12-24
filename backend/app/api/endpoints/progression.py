@@ -65,13 +65,20 @@ def get_live_calculated_stats(
     stat_engine = StatCalculationEngine()
 
     with uow:
-        # Attributes
+        # Attributes (exclude cached equipment_bonus to prevent double counting)
         records = attr_repo.list_attributes_for_user(uow, current_user.id)
-        attr_map = {rec.attribute_type: rec.final_value for rec in records}
+        attr_map = {
+            rec.attribute_type: int(rec.base_value) + int(rec.bonus_value or 0)
+            for rec in records
+        }
+        buff_bonuses: dict[str, int] = {}
+        for rec in records:
+            if rec.buff_bonus:
+                key = rec.attribute_type.value.lower()
+                buff_bonuses[key] = buff_bonuses.get(key, 0) + int(rec.buff_bonus)
 
-        # Equipment
-        loadout = equipment_query.get_equipped_loadout(uow, current_user.id)
-        eq_bonuses = loadout.cumulative_stat_bonuses
+        # Authoritative equipment bonuses (enchant, durability, ownership, deduped affixes)
+        eq_bonuses, _ = equipment_query.resolve_effective_combat_bonuses(uow, current_user.id)
 
         # Title
         active_title_assoc = title_repo.get_active_title(uow, current_user.id)
@@ -84,6 +91,7 @@ def get_live_calculated_stats(
             attributes=attr_map,
             equipment_bonuses=eq_bonuses,
             title_bonuses=title_bonuses,
+            buff_bonuses=buff_bonuses,
         )
 
         if not result.success or not result.data:

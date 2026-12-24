@@ -5,6 +5,7 @@ import uuid
 from typing import Dict, List, Optional, Tuple
 
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from app.core.exceptions import (
     ConflictException,
@@ -562,3 +563,87 @@ class EquipmentQueryService:
         """List all inventory items owned by a user."""
         items = self.equipment_repository.list_user_inventory(uow, user_id, item_type)
         return [InventoryItemSchema.model_validate(item) for item in items]
+
+    def resolve_effective_combat_bonuses(
+        self, uow: AbstractUnitOfWork, user_id: uuid.UUID
+    ) -> Tuple[Dict[str, int], Dict[str, object]]:
+        """Authoritative equipment bonus resolution shared by Progression and Combat.
+
+        Loads default Loadout slot assignments (when present) else equipped InventoryItems
+        with affixes eagerly loaded, then delegates validation/enchant/durability scaling
+        to EquipmentEngine.calculate_effective_combat_bonuses().
+        """
+        default_loadout = self.equipment_repository.get_user_default_loadout(uow, user_id)
+        slot_map: Dict[uuid.UUID, EquipmentSlot] = {}
+        loadout_id: Optional[str] = None
+        trust_list = False
+        equipped_items: List[InventoryItem]
+
+        if default_loadout is not None:
+            eq_rows = (
+                uow.db.execute(
+                    select(Equipment).where(
+                        Equipment.user_id == user_id,
+                        Equipment.loadout_id == default_loadout.id,
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            item_ids: List[uuid.UUID] = []
+            for eq in eq_rows:
+                if eq.inventory_item_id is not None:
+                    slot_map[eq.inventory_item_id] = eq.slot
+                    item_ids.append(eq.inventory_item_id)
+            if item_ids:
+                equipped_items = list(
+                    uow.db.execute(
+                        select(InventoryItem)
+                        .options(selectinload(InventoryItem.affixes))
+                        .where(
+                            InventoryItem.id.in_(item_ids),
+                            InventoryItem.deleted_at.is_(None),
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                loadout_id = str(default_loadout.id)
+                trust_list = True
+            else:
+                equipped_items = list(
+                    uow.db.execute(
+                        select(InventoryItem)
+                        .options(selectinload(InventoryItem.affixes))
+                        .where(
+                            InventoryItem.user_id == user_id,
+                            InventoryItem.is_equipped.is_(True),
+                            InventoryItem.deleted_at.is_(None),
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+        else:
+            equipped_items = list(
+                uow.db.execute(
+                    select(InventoryItem)
+                    .options(selectinload(InventoryItem.affixes))
+                    .where(
+                        InventoryItem.user_id == user_id,
+                        InventoryItem.is_equipped.is_(True),
+                        InventoryItem.deleted_at.is_(None),
+                    )
+                )
+                .scalars()
+                .all()
+            )
+
+        bonuses, meta = self.engine.calculate_effective_combat_bonuses(
+            equipped_items,
+            owner_id=user_id,
+            slot_by_item_id=slot_map,
+            trust_equipped_list=trust_list,
+        )
+        meta["loadout_id"] = loadout_id
+        return bonuses, meta

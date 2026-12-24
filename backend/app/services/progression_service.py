@@ -81,15 +81,20 @@ class ProgressionService:
                 )
                 uow.db.refresh(profile)
 
-            # 2. Gather Attributes
+            # 2. Gather Attributes (exclude cached equipment_bonus to prevent double counting)
             attr_records = self.attribute_repo.list_attributes_for_user(uow, user_id)
             attr_map: Dict[AttributeType, int] = {
-                rec.attribute_type: rec.final_value for rec in attr_records
+                rec.attribute_type: int(rec.base_value) + int(rec.bonus_value or 0)
+                for rec in attr_records
             }
+            buff_bonuses: Dict[str, int] = {}
+            for rec in attr_records:
+                if rec.buff_bonus:
+                    key = rec.attribute_type.value.lower()
+                    buff_bonuses[key] = buff_bonuses.get(key, 0) + int(rec.buff_bonus)
 
-            # 3. Gather Equipment Stat Bonuses
-            loadout = self.equipment_query.get_equipped_loadout(uow, user_id)
-            eq_bonuses = loadout.cumulative_stat_bonuses
+            # 3. Gather authoritative equipment stat bonuses (enchant + durability + deduped affixes)
+            eq_bonuses, _ = self.equipment_query.resolve_effective_combat_bonuses(uow, user_id)
 
             # 4. Gather Title Stat Bonuses
             active_title_assoc = self.title_repo.get_active_title(uow, user_id)
@@ -103,6 +108,7 @@ class ProgressionService:
                 attributes=attr_map,
                 equipment_bonuses=eq_bonuses,
                 title_bonuses=title_bonuses,
+                buff_bonuses=buff_bonuses,
             )
 
             if not stat_result.success or not stat_result.data:

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
+from app.models.hunter import AttributeType, HunterAttributeModel
 from app.models.user import (
     AuditLog,
     EmailVerificationToken,
@@ -95,6 +96,19 @@ class UserRepository:
                 source_of_increase="Awakening",
             )
             db.add(db_attr)
+
+        # Initialize the 6 canonical hunter_attribute_records transactionally (GAP-02)
+        for attr_enum in AttributeType:
+            db.add(
+                HunterAttributeModel(
+                    user_id=db_user.id,
+                    attribute_type=attr_enum,
+                    base_value=10,
+                    bonus_value=0,
+                    equipment_bonus=0,
+                    buff_bonus=0,
+                )
+            )
 
         db.commit()
         db.refresh(db_user)

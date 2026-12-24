@@ -27,7 +27,21 @@ class CalculatedStats:
 
 
 class StatCalculationEngine:
-    """Pure domain engine governing derived stat calculations."""
+    """Pure domain engine governing derived stat calculations.
+
+    Calculation order (Sprint 8 Module 2):
+    1. Base + progression attributes (`HunterAttributeModel.base_value + bonus_value`,
+       or level-scaled defaults `10 + max(0, level - 1)` with `LUCK=10` when no records exist).
+    2. Validated equipment bonuses from `EquipmentEngine.calculate_effective_combat_bonuses()`
+       (owned, non-deleted, equipped, slot-compatible, deduplicated by item/affix ID,
+       enchant clamped `[0, 15]` at `+5%`/level, durability tiers `0.0` / `0.5` / `1.0`).
+       `HunterAttributeModel.equipment_bonus` is NOT added alongside live equipped gear
+       to prevent double-counting.
+    3. Title bonuses and active buff bonuses (`HunterAttributeModel.buff_bonus`).
+    4. Derived combat stats with integer truncation on additive pools and clamped/rounded
+       floating-point rates (`critical_chance` `[0.05, 0.80]`, `critical_damage` `[1.50, 3.50]`,
+       `accuracy` `[0.80, 0.999]`, `evasion` `[0.05, 0.50]`, `attack_speed` `[1.0, 2.5]`).
+    """
 
     def calculate_stats(
         self,

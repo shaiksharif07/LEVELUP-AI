@@ -1,4 +1,4 @@
-"""Server-authoritative Combat & Enemy Encounter service (Sprint 8 Module 1)."""
+"""Server-authoritative Combat & Enemy Encounter service (Sprint 8 Modules 1–2)."""
 
 import hashlib
 import logging
@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import selectinload
 
 from app.core.events.base_event import DomainEvent
 from app.core.events.event_types import EventType
@@ -21,6 +22,7 @@ from app.core.exceptions import (
 )
 from app.core.unit_of_work import AbstractUnitOfWork
 from app.engines.combat_engine import CombatEngine, CombatParticipant
+from app.engines.equipment_engine import EquipmentEngine
 from app.engines.reward_engine import RewardCommand, RewardEngine, RewardSource
 from app.engines.skill_engine import SkillEngine
 from app.engines.stat_calculation_engine import StatCalculationEngine
@@ -34,10 +36,15 @@ from app.models.combat import (
     EnemyType,
 )
 from app.models.dungeon import DungeonRaid, DungeonRaidStatus
+from app.models.equipment import Equipment, EquipmentSlot
 from app.models.hunter import AttributeType, HunterAttributeModel
 from app.models.quest import RewardType
-from app.models.user import Profile, User
+from app.models.user import InventoryItem, Profile, User
 from app.repositories.combat_repository import CombatRepository
+from app.repositories.equipment_repository import (
+    EquipmentRepository,
+    SQLAlchemyEquipmentRepository,
+)
 from app.repositories.skill_repository import SkillRepository, SQLAlchemySkillRepository
 from app.schemas.combat import (
     CombatActionLogSchema,
@@ -89,6 +96,7 @@ def _to_encounter_schema(
         skill_cooldowns=dict(enc.skill_cooldowns or {}),
         reward_claimed=enc.reward_claimed,
         rewards_snapshot=enc.rewards_snapshot,
+        player_stats_snapshot=enc.player_stats_snapshot,
         expires_at=enc.expires_at,
         started_at=enc.started_at,
         ended_at=enc.ended_at,
@@ -106,16 +114,73 @@ class CombatService:
         stat_engine: StatCalculationEngine | None = None,
         skill_repo: SkillRepository | None = None,
         skill_engine: SkillEngine | None = None,
+        equipment_repo: EquipmentRepository | None = None,
+        equipment_engine: EquipmentEngine | None = None,
     ) -> None:
         self.combat_repo = combat_repo or CombatRepository()
         self.combat_engine = combat_engine or CombatEngine()
         self.stat_engine = stat_engine or StatCalculationEngine()
         self.skill_repo = skill_repo or SQLAlchemySkillRepository()
         self.skill_engine = skill_engine or SkillEngine()
+        self.equipment_repo = equipment_repo or SQLAlchemyEquipmentRepository()
+        self.equipment_engine = equipment_engine or EquipmentEngine()
 
-    def _compute_player_participant(
+    def _load_active_equipment_with_slots(
         self, uow: AbstractUnitOfWork, user_id: uuid.UUID
-    ) -> Tuple[CombatParticipant, int, int]:
+    ) -> Tuple[List[InventoryItem], Dict[uuid.UUID, EquipmentSlot], Optional[str], bool]:
+        """Load active equipped gear with affixes eagerly loaded (default loadout first)."""
+        default_loadout = self.equipment_repo.get_user_default_loadout(uow, user_id)
+        if default_loadout is not None:
+            eq_rows = (
+                uow.db.execute(
+                    select(Equipment).where(
+                        Equipment.user_id == user_id,
+                        Equipment.loadout_id == default_loadout.id,
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            slot_map: Dict[uuid.UUID, EquipmentSlot] = {}
+            item_ids: List[uuid.UUID] = []
+            for eq in eq_rows:
+                if eq.inventory_item_id is not None:
+                    slot_map[eq.inventory_item_id] = eq.slot
+                    item_ids.append(eq.inventory_item_id)
+            if item_ids:
+                items = list(
+                    uow.db.execute(
+                        select(InventoryItem)
+                        .options(selectinload(InventoryItem.affixes))
+                        .where(
+                            InventoryItem.id.in_(item_ids),
+                            InventoryItem.deleted_at.is_(None),
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                return items, slot_map, str(default_loadout.id), True
+
+        items = list(
+            uow.db.execute(
+                select(InventoryItem)
+                .options(selectinload(InventoryItem.affixes))
+                .where(
+                    InventoryItem.user_id == user_id,
+                    InventoryItem.is_equipped.is_(True),
+                    InventoryItem.deleted_at.is_(None),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return items, {}, None, False
+
+    def _resolve_player_combat_profile(
+        self, uow: AbstractUnitOfWork, user_id: uuid.UUID
+    ) -> Tuple[CombatParticipant, int, int, Dict[str, Any]]:
+        """Compute authoritative equipment-aware combat stats and immutable snapshot payload."""
         user = uow.db.get(User, user_id)
         profile = uow.db.get(Profile, user_id)
         attrs_rows = (
@@ -126,8 +191,13 @@ class CombatService:
             .all()
         )
         attrs: Dict[AttributeType, int] = {}
+        buff_bonuses: Dict[str, int] = {}
         for row in attrs_rows:
-            attrs[row.attribute_type] = int(row.base_value)
+            # Exclude row.equipment_bonus because live equipped gear is aggregated below.
+            attrs[row.attribute_type] = int(row.base_value) + int(row.bonus_value or 0)
+            if row.buff_bonus:
+                key = row.attribute_type.value.lower()
+                buff_bonuses[key] = buff_bonuses.get(key, 0) + int(row.buff_bonus)
         if not attrs and profile is not None:
             lvl_bonus = max(0, profile.level - 1)
             attrs = {
@@ -139,11 +209,26 @@ class CombatService:
                 AttributeType.LUCK: 10,
             }
 
-        res = self.stat_engine.calculate_stats(attributes=attrs)
+        equipped_items, slot_map, loadout_id, trust_list = (
+            self._load_active_equipment_with_slots(uow, user_id)
+        )
+        eq_bonuses, eq_meta = self.equipment_engine.calculate_effective_combat_bonuses(
+            equipped_items,
+            owner_id=user_id,
+            slot_by_item_id=slot_map,
+            trust_equipped_list=trust_list,
+        )
+
+        res = self.stat_engine.calculate_stats(
+            attributes=attrs,
+            equipment_bonuses=eq_bonuses,
+            buff_bonuses=buff_bonuses,
+        )
         stats = res.data
         assert stats is not None
+        player_name = user.username if user else "Hunter"
         participant = CombatParticipant(
-            name=user.username if user else "Hunter",
+            name=player_name,
             attack_power=stats.attack_power,
             magic_power=stats.magic_power,
             defense=stats.defense,
@@ -153,7 +238,50 @@ class CombatService:
             critical_chance=stats.critical_chance,
             critical_damage=stats.critical_damage,
         )
-        return participant, stats.max_hp, stats.max_mp
+        snapshot: Dict[str, Any] = {
+            "snapshot_version": 1,
+            "name": player_name,
+            "attack_power": stats.attack_power,
+            "magic_power": stats.magic_power,
+            "defense": stats.defense,
+            "magic_defense": stats.magic_defense,
+            "max_hp": stats.max_hp,
+            "max_mp": stats.max_mp,
+            "accuracy": stats.accuracy,
+            "evasion": stats.evasion,
+            "critical_chance": stats.critical_chance,
+            "critical_damage": stats.critical_damage,
+            "attack_speed": stats.attack_speed,
+            "power_score": stats.power_score,
+            "attribute_totals": dict(stats.attribute_totals),
+            "equipment_bonuses": dict(eq_bonuses),
+            "buff_bonuses": dict(buff_bonuses),
+            "equipped_item_ids": eq_meta["equipped_item_ids"],
+            "broken_item_ids": eq_meta["broken_item_ids"],
+            "skipped_item_ids": eq_meta["skipped_item_ids"],
+            "loadout_id": loadout_id,
+        }
+        return participant, stats.max_hp, stats.max_mp, snapshot
+
+    @staticmethod
+    def _participant_from_snapshot(snapshot: Dict[str, Any]) -> CombatParticipant:
+        return CombatParticipant(
+            name=str(snapshot.get("name", "Hunter")),
+            attack_power=int(snapshot["attack_power"]),
+            magic_power=int(snapshot["magic_power"]),
+            defense=int(snapshot["defense"]),
+            magic_defense=int(snapshot["magic_defense"]),
+            accuracy=float(snapshot["accuracy"]),
+            evasion=float(snapshot["evasion"]),
+            critical_chance=float(snapshot["critical_chance"]),
+            critical_damage=float(snapshot["critical_damage"]),
+        )
+
+    def _compute_player_participant(
+        self, uow: AbstractUnitOfWork, user_id: uuid.UUID
+    ) -> Tuple[CombatParticipant, int, int]:
+        participant, max_hp, max_mp, _ = self._resolve_player_combat_profile(uow, user_id)
+        return participant, max_hp, max_mp
 
     @staticmethod
     def _enemy_participant(enemy: EnemyDefinition) -> CombatParticipant:
@@ -268,7 +396,9 @@ class CombatService:
                         "Dungeon raid is not active.", code="RAID_NOT_ACTIVE"
                     )
 
-            _, max_hp, max_mp = self._compute_player_participant(uow, hunter_id)
+            _, max_hp, max_mp, stats_snapshot = self._resolve_player_combat_profile(
+                uow, hunter_id
+            )
             seed = (
                 int(rng_seed)
                 if rng_seed is not None
@@ -288,6 +418,7 @@ class CombatService:
                 enemy_max_hp=enemy.max_hp,
                 player_defending=False,
                 skill_cooldowns={},
+                player_stats_snapshot=stats_snapshot,
                 rng_seed=seed,
                 expires_at=now + timedelta(minutes=max(1, duration_minutes)),
                 started_at=now,
@@ -504,7 +635,10 @@ class CombatService:
                 enc.turn_number = new_turn
 
                 enemy = enc.enemy
-                player_p, _, _ = self._compute_player_participant(uow, hunter_id)
+                if enc.player_stats_snapshot:
+                    player_p = self._participant_from_snapshot(enc.player_stats_snapshot)
+                else:
+                    player_p, _, _ = self._compute_player_participant(uow, hunter_id)
                 enemy_p = self._enemy_participant(enemy)
 
                 actions_created: List[CombatActionLog] = []

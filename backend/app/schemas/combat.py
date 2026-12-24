@@ -1,4 +1,4 @@
-"""Pydantic v2 DTO schemas for Combat, Enemies, Encounters, and Action Logs (Sprint 8 Module 1)."""
+"""Pydantic v2 DTO schemas for Combat, Enemies, Encounters, and Action Logs (Sprint 8 Modules 1–2)."""
 
 import uuid
 from datetime import datetime
@@ -124,6 +124,7 @@ class CombatEncounterSchema(BaseModel):
     skill_cooldowns: Dict[str, int] = Field(default_factory=dict)
     reward_claimed: bool
     rewards_snapshot: Optional[Dict[str, Any]] = None
+    player_stats_snapshot: Optional[Dict[str, Any]] = None
     expires_at: Optional[datetime] = None
     started_at: datetime
     ended_at: Optional[datetime] = None

@@ -162,6 +162,7 @@ class CombatEncounter(Base):
     rng_seed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     reward_claimed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     rewards_snapshot: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    player_stats_snapshot: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     expires_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )

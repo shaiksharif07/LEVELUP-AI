@@ -215,11 +215,22 @@ Server-authoritative turn-based combat reusing `CombatEngine`, `StatCalculationE
 
 **Authoritative combat events:** `enemy_defeated` (advances `kill_enemy` quest objectives), `boss_defeated` (advances `defeat_boss` quest objectives), `combat_victory`, `combat_defeat`.
 
+### 3.14 Equipment-Aware Combat & Stat Integration (Sprint 8 Module 2)
+
+Extends `EquipmentEngine` and `CombatService` so equipped gear, valid enhancements, and durability directly affect authoritative combat calculations and persist an immutable `player_stats_snapshot` on each `CombatEncounter` at creation.
+
+**Calculation order & rules:**
+1. **Base & Progression Attributes:** `HunterAttributeModel.base_value + bonus_value` (fallback when no attribute records exist: `10 + max(0, profile.level - 1)` for `STR`/`AGI`/`VIT`/`INT`/`PER`, `10` for `LUCK`). `HunterAttributeModel.equipment_bonus` is excluded when aggregating live gear to prevent double-counting.
+2. **Active Equipment Validation (`EquipmentEngine.calculate_effective_combat_bonuses()`):** Resolves the default `Loadout` (`Equipment` rows with `affixes` eagerly loaded), falling back to `InventoryItem.is_equipped == True` when no default loadout slots exist. Enforces ownership (`item.user_id == hunter_id`), soft-delete exclusion (`deleted_at IS NULL`), slot-type compatibility (`VALID_SLOT_TYPES`), and deduplication by both `item.id` and `affix.id`.
+3. **Enhancement & Durability Scaling:** `enchant_level` is clamped to `[0, 15]` at `+5%` per level on `power_bonus` and `properties["stat_modifiers"]`. Durability multipliers mirror `DurabilityEngine`: `0.0` (broken, `current_durability <= 0`, skipped), `0.5` (`< 20%` of `max_durability`), `1.0` (healthy). Flat `ItemAffix` bonuses are scaled by durability only.
+4. **Buffs & Derived Stats (`StatCalculationEngine.calculate_stats()`):** Applies `HunterAttributeModel.buff_bonus`, computes `attack_power`, `magic_power`, `defense`, `magic_defense`, `max_hp`, `max_mp`, capped/rounded rates (`critical_chance`, `critical_damage`, `accuracy`, `evasion`, `attack_speed`), and `power_score`.
+5. **Immutable Encounter Snapshot:** `start_encounter()` persists `player_stats_snapshot` (`snapshot_version: 1`, derived stats, `attribute_totals`, `equipment_bonuses`, `buff_bonuses`, `equipped_item_ids`, `broken_item_ids`, `skipped_item_ids`, `loadout_id`) atomically with encounter creation. `submit_action()` reads from `player_stats_snapshot` on every turn (falling back to live computation only for legacy pre-`0013` rows where the snapshot is `NULL`). Equipping/unequipping gear mid-fight does not alter an active encounter; new encounters reflect updated gear.
+
 ---
 
 ## 4. Database Migrations & Deployment Notes
 
-- **Alembic Migrations:** Run `alembic upgrade head` from `backend/` (revisions `0001_initial_schema` → `0012_combat_and_encounters`; `61` tables including `enemy_definitions`, `combat_encounters`, `combat_action_logs`, and `combat_reward_claims`). `0009`–`0012` guard downgrade against populated data.
+- **Alembic Migrations:** Run `alembic upgrade head` from `backend/` (revisions `0001_initial_schema` → `0013_combat_player_snapshot`; `61` tables including `enemy_definitions`, `combat_encounters` with nullable JSON `player_stats_snapshot`, `combat_action_logs`, and `combat_reward_claims`). `0009`–`0013` guard downgrade against populated data.
 - **Redis Pooling:** Shared thread-safe `ConnectionPool` configured via `REDIS_URL`, `REDIS_MAX_CONNECTIONS` (default `20`), `REDIS_SOCKET_CONNECT_TIMEOUT` (default `0.5s`), and `REDIS_SOCKET_TIMEOUT` (default `0.5s`), gracefully disconnected on shutdown.
 - **Transactional Outbox (`ADR-015`):** Controlled by `OUTBOX_ENABLED` (default `false` for synchronous compatibility) and `OUTBOX_MAX_ATTEMPTS` (default `5`). When enabled, events persist atomically with business state and are relayed via `FOR UPDATE SKIP LOCKED` with lease recovery and worker fencing inside `python -m app.scheduler.worker`.
 - **Scheduler:** Disabled by default (`ENABLE_SCHEDULER=false`) to prevent duplicate jobs across multi-worker API deployments. Enable on the dedicated scheduler worker process.

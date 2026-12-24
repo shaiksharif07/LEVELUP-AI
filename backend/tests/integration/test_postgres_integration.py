@@ -1216,3 +1216,110 @@ def test_pg_concurrent_combat_action_and_single_reward_payout(pg_session_factory
         if en_row is not None:
             db.delete(en_row)
         db.commit()
+
+
+def test_pg_encounter_snapshot_immutable_across_gear_changes(pg_session_factory):
+    """Prove PG15 persists player_stats_snapshot atomically and isolates active encounters from gear swaps."""
+    with pg_session_factory() as db:
+        user = _create_user_and_profile(db)
+        enemy = EnemyDefinition(
+            code=f"pg_snap_{uuid.uuid4().hex[:6]}",
+            name="PG Snapshot Golem",
+            enemy_type=EnemyType.MINION,
+            level=5,
+            max_hp=5000,
+            attack_power=10,
+            defense=10,
+            accuracy=0.9,
+            evasion=0.0,
+            xp_reward=10,
+            gold_reward=10,
+            is_boss=False,
+        )
+        loadout = Loadout(user_id=user.id, name="PG Main", is_default=True)
+        db.add_all([enemy, loadout])
+        db.flush()
+        sword = InventoryItem(
+            user_id=user.id,
+            item_name="PG Enchanted Blade",
+            item_type=ItemType.WEAPON,
+            category=ItemCategory.WEAPON,
+            is_equipped=True,
+            power_bonus=100,
+            enchant_level=10,
+            current_durability=100,
+            max_durability=100,
+            properties={"stat_modifiers": {"attack_power": 80}},
+        )
+        db.add(sword)
+        db.flush()
+        eq = Equipment(
+            user_id=user.id,
+            loadout_id=loadout.id,
+            inventory_item_id=sword.id,
+            slot=EquipmentSlot.WEAPON_MAIN,
+        )
+        db.add(eq)
+        db.commit()
+        user_id, enemy_id, sword_id, loadout_id, eq_id = (
+            user.id,
+            enemy.id,
+            sword.id,
+            loadout.id,
+            eq.id,
+        )
+
+    with pg_session_factory() as db:
+        enc = CombatService().start_encounter(
+            SQLAlchemyUnitOfWork(db), user_id, enemy_id, rng_seed=77
+        )
+        assert enc.player_stats_snapshot is not None
+        assert enc.player_stats_snapshot["equipment_bonuses"]["attack_power"] == 120
+        assert enc.player_stats_snapshot["loadout_id"] == str(loadout_id)
+        enc_id = enc.id
+        orig_atk = enc.player_stats_snapshot["attack_power"]
+
+    # Unequip & break sword mid-encounter
+    with pg_session_factory() as db:
+        eq_row = db.get(Equipment, eq_id)
+        if eq_row is not None:
+            db.delete(eq_row)
+        w = db.get(InventoryItem, sword_id)
+        assert w is not None
+        w.is_equipped = False
+        w.current_durability = 0
+        db.commit()
+
+    # Active encounter turn retains snapshot attack_power
+    with pg_session_factory() as db:
+        turn = CombatService().submit_action(
+            SQLAlchemyUnitOfWork(db), user_id, enc_id, CombatActionType.BASIC_ATTACK
+        )
+        assert turn.encounter.player_stats_snapshot is not None
+        assert turn.encounter.player_stats_snapshot["attack_power"] == orig_atk
+
+        # New encounter sees unequipped/broken weapon
+        enc2 = CombatService().start_encounter(
+            SQLAlchemyUnitOfWork(db), user_id, enemy_id, rng_seed=77
+        )
+        assert enc2.player_stats_snapshot is not None
+        assert enc2.player_stats_snapshot["equipment_bonuses"]["attack_power"] == 0
+        enc2_id = enc2.id
+
+        # Clean up so module teardown downgrade passes 0012/0013 data guards
+        for target_enc_id in (enc_id, enc2_id):
+            for lg in db.execute(select(CombatActionLog).where(CombatActionLog.encounter_id == target_enc_id)).scalars().all():
+                db.delete(lg)
+            erow = db.get(CombatEncounter, target_enc_id)
+            if erow is not None:
+                db.delete(erow)
+        en_row = db.get(EnemyDefinition, enemy_id)
+        if en_row is not None:
+            db.delete(en_row)
+        w_row = db.get(InventoryItem, sword_id)
+        if w_row is not None:
+            db.delete(w_row)
+        l_row = db.get(Loadout, loadout_id)
+        if l_row is not None:
+            db.delete(l_row)
+        db.commit()

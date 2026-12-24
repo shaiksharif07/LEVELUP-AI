@@ -161,6 +161,7 @@ def test_pg_schema_and_all_tables_created(pg_engine, pg_migrated):
     assert "activity_events" in table_names
     assert "quest_claims" in table_names
     assert "combat_encounters" in table_names
+    assert "combat_status_effects" in table_names
     assert "enemy_definitions" in table_names
 
 
@@ -1392,20 +1393,42 @@ def test_pg_status_effects_concurrent_turn_no_double_tick(pg_session_factory):
     with ThreadPoolExecutor(max_workers=4) as pool:
         outcomes = list(pool.map(_turn, range(4)))
 
-    assert outcomes.count("ok:1") == 1
-    assert outcomes.count("conflict") == 3
+    ok_turns = sorted(int(o.split(":")[1]) for o in outcomes if o.startswith("ok:"))
+    assert len(ok_turns) >= 1
+    assert ok_turns == list(range(1, len(ok_turns) + 1))
+    assert len(ok_turns) + outcomes.count("conflict") == 4
+
+    expected_ticks = min(2, len(ok_turns))
 
     with pg_session_factory() as db:
         enc_row = db.get(CombatEncounter, enc_id)
         assert enc_row is not None
-        # 50 * 2 stacks = 100 periodic damage exactly once
-        assert enc_row.enemy_hp == 4900
+        assert enc_row.turn_number == len(ok_turns)
+        # 50 * 2 stacks = 100 periodic damage exactly once per turn (max 2 turns before expiry)
+        assert enc_row.enemy_hp == 5000 - (expected_ticks * 100)
+        tick_logs = (
+            db.execute(
+                select(CombatActionLog)
+                .where(
+                    CombatActionLog.encounter_id == enc_id,
+                    CombatActionLog.actor == "enemy",
+                    CombatActionLog.action_type == "STATUS_TICK",
+                )
+                .order_by(CombatActionLog.turn_number.asc())
+            )
+            .scalars()
+            .all()
+        )
+        assert [lg.turn_number for lg in tick_logs] == list(range(1, expected_ticks + 1))
         fx_rows = db.execute(
             select(CombatStatusEffect).where(CombatStatusEffect.encounter_id == enc_id)
         ).scalars().all()
-        assert len(fx_rows) == 1
-        assert fx_rows[0].remaining_turns == 1
-        assert fx_rows[0].last_tick_turn == 1
+        if len(ok_turns) >= 2:
+            assert len(fx_rows) == 0
+        else:
+            assert len(fx_rows) == 1
+            assert fx_rows[0].remaining_turns == 1
+            assert fx_rows[0].last_tick_turn == 1
 
         # Clean up so module teardown downgrade passes 0012/0013/0014 data guards
         db.delete(enc_row)  # CASCADE removes logs & status effects

@@ -91,3 +91,26 @@ def test_redis_jwt_jti_revocation_shared_across_workers_and_ttl(redis_client):
         # Automatically expires after TTL
         time.sleep(2.2)
         assert security.is_access_token_revoked(jti) is False
+
+
+def test_redis_password_change_revocation_shared_across_workers(redis_client):
+    """Verify GAP-08 password-change access token watermark is shared across workers via Redis."""
+    uid = f"cert-pwd-{uuid.uuid4().hex}"
+    redis_key = f"pwd_changed_at:{uid}"
+    old_iat = time.time() - 5.0
+
+    with patch.object(security.settings, "ENV", "production"), patch.object(
+        security.settings, "REDIS_URL", TEST_REDIS_URL
+    ):
+        assert security.is_user_access_token_revoked(uid, old_iat) is False
+        security.revoke_user_access_tokens(uid)
+
+        # Clear local in-memory dict to prove check reads from Redis (simulating another worker)
+        security.reset_revoked_tokens()
+        assert security.is_user_access_token_revoked(uid, old_iat) is True
+        assert security.is_user_access_token_revoked(uid, None) is True
+        assert security.is_user_access_token_revoked(uid, time.time() + 1.0) is False
+        ttl = int(redis_client.ttl(redis_key))
+        assert ttl > 0
+
+    redis_client.delete(redis_key)

@@ -1436,3 +1436,106 @@ def test_pg_status_effects_concurrent_turn_no_double_tick(pg_session_factory):
         if en_row is not None:
             db.delete(en_row)
         db.commit()
+
+
+def test_pg_concurrent_attribute_and_skill_point_allocation_no_double_spend(pg_session_factory):
+    """Prove PG15 FOR UPDATE on Profile prevents concurrent double-spending of stat_points and skill_points."""
+    from app.models.skill import HunterSkill, Skill, SkillCategory, SkillType
+    from app.repositories.hunter_attribute_repository import (
+        SQLAlchemyHunterAttributeRepository,
+    )
+    from app.repositories.skill_repository import SQLAlchemySkillRepository
+    from app.schemas.hunter import AllocateAttributePointsRequest
+    from app.services.hunter_attribute_service import HunterAttributeService
+    from app.services.skill_service import SkillService
+
+    with pg_session_factory() as db:
+        user = _create_user_and_profile(db)
+        prof = db.get(Profile, user.id)
+        assert prof is not None
+        prof.stat_points = 3
+        prof.skill_points = 1
+        SQLAlchemyHunterAttributeRepository().initialize_default_attributes(
+            SQLAlchemyUnitOfWork(db), user.id
+        )
+        skill = Skill(
+            name=f"PG Lock Skill {uuid.uuid4().hex[:6]}",
+            description="Concurrency test skill",
+            skill_type=SkillType.ACTIVE,
+            category=SkillCategory.COMBAT,
+            required_level=1,
+            max_level=5,
+            mana_cost=10,
+            cooldown_seconds=5,
+        )
+        db.add(skill)
+        db.commit()
+        uid, skill_id = user.id, skill.id
+
+    # 4 concurrent requests each trying to spend 2 stat_points when only 3 exist -> exactly 1 succeeds!
+    b_attr = threading.Barrier(4)
+
+    def _spend_attr(_i: int) -> str:
+        b_attr.wait()
+        with pg_session_factory() as s:
+            try:
+                HunterAttributeService(
+                    SQLAlchemyHunterAttributeRepository()
+                ).allocate_attribute_points(
+                    SQLAlchemyUnitOfWork(s),
+                    uid,
+                    AllocateAttributePointsRequest(
+                        allocations={AttributeType.STRENGTH: 2}
+                    ),
+                )
+                return "ok"
+            except ValueError:
+                return "insufficient"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        attr_outcomes = list(pool.map(_spend_attr, range(4)))
+    assert attr_outcomes.count("ok") == 1
+    assert attr_outcomes.count("insufficient") == 3
+
+    # 4 concurrent requests each trying to upgrade skill (cost 1) when only 1 exists -> exactly 1 succeeds!
+    b_skill = threading.Barrier(4)
+
+    def _spend_skill(_i: int) -> str:
+        b_skill.wait()
+        with pg_session_factory() as s:
+            try:
+                SkillService(SQLAlchemySkillRepository()).unlock_or_upgrade_skill(
+                    SQLAlchemyUnitOfWork(s), uid, skill_id
+                )
+                return "ok"
+            except ValueError:
+                return "insufficient"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        skill_outcomes = list(pool.map(_spend_skill, range(4)))
+    assert skill_outcomes.count("ok") == 1
+    assert skill_outcomes.count("insufficient") == 3
+
+    with pg_session_factory() as db:
+        prof_after = db.get(Profile, uid)
+        assert prof_after is not None
+        assert prof_after.stat_points == 1
+        assert prof_after.skill_points == 0
+        hs_rows = (
+            db.execute(
+                select(HunterSkill).where(
+                    HunterSkill.user_id == uid, HunterSkill.skill_id == skill_id
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(hs_rows) == 1 and hs_rows[0].current_level == 1
+
+        # Cleanup synthetic skill row
+        for hs in hs_rows:
+            db.delete(hs)
+        sk_row = db.get(Skill, skill_id)
+        if sk_row is not None:
+            db.delete(sk_row)
+        db.commit()
